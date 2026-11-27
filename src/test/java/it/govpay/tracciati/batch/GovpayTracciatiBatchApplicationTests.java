@@ -26,6 +26,11 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import java.sql.Connection;
+import java.sql.SQLException;
+import javax.sql.DataSource;
+import com.zaxxer.hikari.HikariDataSource;
 
 /**
  * Smoke test: verifica che il contesto Spring si avvii e che il job sia registrato.
@@ -41,4 +46,18 @@ class GovpayTracciatiBatchApplicationTests {
 	void contextLoads() {
 		assertNotNull(this.elaborazioneTracciatiPendenzeJob, "Il job di elaborazione tracciati deve essere registrato nel contesto");
 	}
+
+    @Autowired
+    private DataSource dataSource;
+
+    /**
+     * #25: il pool usa READ_COMMITTED come il core GovPay, non il default del database.
+     */
+    @Test
+    void isolamentoReadCommitted() throws SQLException {
+        assertEquals("TRANSACTION_READ_COMMITTED", dataSource.unwrap(HikariDataSource.class).getTransactionIsolation());
+        try (Connection connection = dataSource.getConnection()) {
+            assertEquals(Connection.TRANSACTION_READ_COMMITTED, connection.getTransactionIsolation());
+        }
+    }
 }
