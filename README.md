@@ -84,7 +84,7 @@ Le proprietà si impostano in `application.properties`, da riga di comando (`-D<
 
 | Proprietà | Variabile d'ambiente | Default | Descrizione |
 |-----------|----------------------|---------|-------------|
-| `govpay.tracciati.pendenze-api.base-url` | `GOVPAY_TRACCIATI_PENDENZEAPI_BASEURL` | - | URL base delle API v2 di govpay-pendenze-api (es. `http://govpay-pendenze-api:8080/v2`). Se manca, il caricamento resta sospeso |
+| `govpay.tracciati.pendenze-api.base-url` | `GOVPAY_TRACCIATI_PENDENZEAPI_BASEURL` | - | URL base delle API v2 di govpay-pendenze-api (es. `http://govpay-pendenze-api:8080/v2`). Se manca, ogni riga ha esito negativo |
 | `govpay.tracciati.pendenze-api.username` | `GOVPAY_TRACCIATI_PENDENZEAPI_USERNAME` | - | Utenza applicativa del batch (autenticazione BASIC) |
 | `govpay.tracciati.pendenze-api.password` | `GOVPAY_TRACCIATI_PENDENZEAPI_PASSWORD` | - | Password dell'utenza |
 | `govpay.tracciati.pendenze-api.connect-timeout-ms` | `GOVPAY_TRACCIATI_PENDENZEAPI_CONNECTTIMEOUTMS` | `10000` | Timeout di connessione, in ms |
@@ -94,7 +94,17 @@ In govpay-pendenze-api l'utenza del batch va elencata in `govpay.pendenze.delega
 
 Prima vengono eseguiti tutti gli inserimenti, poi gli annullamenti. Le righe della stessa pendenza o dello stesso documento sono eseguite nell'ordine del file; le altre in parallelo. Le righe di inserimento sono inviate con i campi e i valori del file, con il dominio del tracciato e senza `idA2A`, `idPendenza`, `nome` e `dataCaricamento`. Un annullamento è eseguito solo se la pendenza appartiene al dominio del tracciato; una pendenza già annullata dà esito positivo senza chiamate.
 
-Le risposte 400, 403, 404, 409 e 422 sono l'esito negativo della riga. Con qualunque altra risposta non positiva (per esempio 401 o 5xx), o senza risposta, il caricamento è sospeso: il tracciato resta in `ELABORAZIONE`, la riga senza esito, e l'esecuzione successiva riprende dalle righe non ancora registrate in `operazioni`. Finché la causa persiste i tracciati successivi attendono. Un'interruzione tra la chiamata e la registrazione dell'esito fa ripetere la chiamata alla ripresa.
+Ogni riga è eseguita con una sola chiamata, senza nuovi tentativi: qualsiasi fallimento è l'esito negativo della riga e l'elaborazione prosegue. Il motivo è registrato in `operazioni.dettaglio_esito`:
+
+| Caso | Esito della riga |
+|---|---|
+| Risposta 400, 403, 404, 409 o 422 | negativo, con il motivo indicato da pendenze-api |
+| Altra risposta non positiva sotto 500 (per esempio 401) | negativo, con il codice HTTP |
+| Risposta 5xx, o nessuna risposta dopo l'invio (timeout) | negativo, «Esito incerto»: l'operazione potrebbe essere stata eseguita |
+| API non raggiungibile o non configurata | negativo, la richiesta non è partita |
+| Errore imprevisto del batch sulla riga | negativo, l'operazione potrebbe essere stata eseguita |
+
+Prima della chiamata la riga è registrata come «Esito non noto». Se il batch si interrompe, alla ripartenza elabora solo le righe mai registrate. Se pendenze-api non è disponibile il tracciato si completa con tutte le righe negative: per ripeterle va caricato di nuovo.
 
 ### Stampa degli avvisi
 

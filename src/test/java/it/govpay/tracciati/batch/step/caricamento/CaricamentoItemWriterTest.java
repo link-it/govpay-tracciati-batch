@@ -27,6 +27,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -75,10 +76,37 @@ class CaricamentoItemWriterTest {
 						.codVersamentoEnte("P1")
 						.build());
 
+		List<StatoOperazione> stati = new ArrayList<>();
 		CaricamentoItemWriter writer = nuovoWriter(tracciato);
+		when(this.operazioneRepository.save(any(Operazione.class))).thenAnswer(inv -> {
+			stati.add(inv.<Operazione>getArgument(0).getStato());
+			return inv.getArgument(0);
+		});
 		writer.write(new Chunk<>(List.of(riga)));
 
-		verify(this.operazioneRepository, times(1)).save(any(Operazione.class));
+		// esito non noto prima della chiamata, poi l'esito ottenuto
+		assertEquals(List.of(StatoOperazione.ESEGUITO_KO, StatoOperazione.ESEGUITO_OK), stati);
+	}
+
+	@Test
+	void erroreImprevistoRegistraKo() {
+		Tracciato tracciato = Tracciato.builder().id(1L).codDominio("DOM01").build();
+		RigaTracciato riga = new RigaTracciato();
+		riga.setLinea(1L);
+		riga.setTipoOperazione(TipoOperazione.ADD);
+		riga.setPendenza(JsonMapper.builder().build().createObjectNode().put("idPendenza", "P1"));
+		when(this.caricamentoService.caricaPendenza(any(), any())).thenThrow(new IllegalStateException("guasto"));
+		List<String> dettagli = new ArrayList<>();
+		CaricamentoItemWriter writer = nuovoWriter(tracciato);
+		when(this.operazioneRepository.save(any(Operazione.class))).thenAnswer(inv -> {
+			dettagli.add(inv.<Operazione>getArgument(0).getDettaglioEsito());
+			return inv.getArgument(0);
+		});
+
+		writer.write(new Chunk<>(List.of(riga)));
+
+		assertEquals(2, dettagli.size());
+		assertEquals("Errore imprevisto, l'operazione potrebbe essere stata eseguita: guasto", dettagli.get(1));
 	}
 
 	@Test

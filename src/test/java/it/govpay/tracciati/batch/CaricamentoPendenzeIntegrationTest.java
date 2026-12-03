@@ -32,6 +32,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
 import java.util.function.Function;
 
 import org.junit.jupiter.api.AfterAll;
@@ -60,6 +61,7 @@ import it.govpay.tracciati.batch.entity.Operatore;
 import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.StatoElaborazione;
 import it.govpay.tracciati.batch.entity.StatoOperazione;
+import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.TipoTracciato;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.entity.Utenza;
@@ -138,6 +140,12 @@ class CaricamentoPendenzeIntegrationTest {
 				exchange.getResponseBody().write(corpo);
 				exchange.close();
 			});
+			// una risposta lenta non deve trattenere le chiamate successive
+			server.setExecutor(Executors.newCachedThreadPool(r -> {
+				Thread t = new Thread(r);
+				t.setDaemon(true);
+				return t;
+			}));
 			server.start();
 			return server;
 		} catch (IOException e) {
@@ -147,6 +155,7 @@ class CaricamentoPendenzeIntegrationTest {
 
 	@DynamicPropertySource
 	static void url(DynamicPropertyRegistry registry) {
+		registry.add("govpay.tracciati.pendenze-api.read-timeout-ms", () -> "500");
 		registry.add("govpay.tracciati.pendenze-api.base-url",
 				() -> "http://127.0.0.1:" + SERVER.getAddress().getPort() + "/v2");
 	}
@@ -245,51 +254,69 @@ class CaricamentoPendenzeIntegrationTest {
 	}
 
 	@Test
-	void apiNonDisponibileSospendeIlTracciatoCheRiprendeDalleRigheSenzaEsito() throws Exception {
-		comportamento = c -> c.path().endsWith("/P2")
-				? new Risposta(503, "")
-				: new Risposta(201, "{\"numeroAvviso\":\"1\"}");
+	void ogniFallimentoEEsitoDellaRigaSenzaNuoviTentativi() throws Exception {
+		comportamento = c -> {
+			if (c.path().endsWith("/P1")) {
+				return new Risposta(503, "{\"status\":503,\"detail\":\"servizio fermo\"}");
+			}
+			if (c.path().endsWith("/P2")) {
+				return new Risposta(401, "");
+			}
+			if (c.path().endsWith("/P3")) {
+				attendi(1500);
+			}
+			return new Risposta(201, "{\"numeroAvviso\":\"1\"}");
+		};
 		Tracciato tracciato = tracciato("{\"idTracciato\":\"T\",\"inserimenti\":["
 				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P1\",\"documento\":{\"identificativo\":\"D\"}},"
 				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P2\",\"documento\":{\"identificativo\":\"D\"}},"
-				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P3\",\"documento\":{\"identificativo\":\"D\"}}],"
-				+ "\"annullamenti\":[{\"idA2A\":\"APP\",\"idPendenza\":\"P1\",\"motivoAnnullamento\":\"x\"}]}");
+				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P3\",\"documento\":{\"identificativo\":\"D\"}},"
+				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P4\",\"documento\":{\"identificativo\":\"D\"}}]}");
 
 		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
 
-		Tracciato sospeso = ricarica(tracciato);
-		assertEquals(StatoElaborazione.ELABORAZIONE, sospeso.getStato());
-		assertNull(sospeso.getRawEsito());
-		assertEquals(2, CHIAMATE.size());
-		assertEquals(1, operazioni(tracciato).size());
-		assertEquals(1, beanDati(tracciato).getNumAddOk());
-		assertEquals(3, beanDati(tracciato).getNumAddTotali());
-		assertTrue(beanDati(tracciato).getDescrizioneStepElaborazione().contains("503"));
-
-		CHIAMATE.clear();
-		comportamento = c -> new Risposta(c.metodo().equals("PUT") ? 201 : 200, "");
-		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
-
-		assertEquals(List.of("/v2/pendenze/APP/P2", "/v2/pendenze/APP/P3", "/v2/pendenze/APP/P1"),
-				CHIAMATE.stream().map(Chiamata::path).toList());
+		assertEquals(List.of("/v2/pendenze/APP/P1", "/v2/pendenze/APP/P2", "/v2/pendenze/APP/P3",
+				"/v2/pendenze/APP/P4"), CHIAMATE.stream().map(Chiamata::path).toList());
+		List<Operazione> operazioni = operazioni(tracciato);
+		assertEquals(List.of(StatoOperazione.ESEGUITO_KO, StatoOperazione.ESEGUITO_KO, StatoOperazione.ESEGUITO_KO,
+				StatoOperazione.ESEGUITO_OK), operazioni.stream().map(Operazione::getStato).toList());
+		assertEquals("Esito incerto, l'operazione potrebbe essere stata eseguita: "
+				+ "govpay-pendenze-api ha risposto HTTP 503: servizio fermo", operazioni.get(0).getDettaglioEsito());
+		assertEquals("govpay-pendenze-api ha risposto HTTP 401", operazioni.get(1).getDettaglioEsito());
+		assertTrue(operazioni.get(2).getDettaglioEsito().startsWith("Esito incerto"));
 		Tracciato completato = ricarica(tracciato);
 		assertEquals(StatoElaborazione.COMPLETATO, completato.getStato());
 		assertNotNull(completato.getRawEsito());
-		assertEquals(3, beanDati(tracciato).getNumAddOk());
-		assertEquals(1, beanDati(tracciato).getNumDelOk());
-		assertNull(beanDati(tracciato).getDescrizioneStepElaborazione());
+		assertEquals(1, beanDati(tracciato).getNumAddOk());
+		assertEquals(3, beanDati(tracciato).getNumAddKo());
 	}
 
 	@Test
-	void credenzialiRifiutateSospendonoSenzaRegistrareEsiti() throws Exception {
-		comportamento = c -> new Risposta(401, "");
+	void rigaInterrottaNonEEseguitaDiNuovo() throws Exception {
 		Tracciato tracciato = tracciato("{\"idTracciato\":\"T\",\"inserimenti\":["
-				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P1\"}]}");
+				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P1\"},{\"idA2A\":\"APP\",\"idPendenza\":\"P2\"}]}");
+		this.operazioneRepository.save(Operazione.builder()
+				.idTracciato(tracciato.getId())
+				.lineaElaborazione(1L)
+				.tipoOperazione(TipoOperazione.ADD)
+				.stato(StatoOperazione.ESEGUITO_KO)
+				.dettaglioEsito("Esito non noto, l'operazione potrebbe essere stata eseguita: elaborazione interrotta")
+				.build());
 
 		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
 
-		assertEquals(StatoElaborazione.ELABORAZIONE, ricarica(tracciato).getStato());
-		assertTrue(operazioni(tracciato).isEmpty());
+		assertEquals(List.of("/v2/pendenze/APP/P2"), CHIAMATE.stream().map(Chiamata::path).toList());
+		assertEquals(StatoElaborazione.COMPLETATO, ricarica(tracciato).getStato());
+		assertEquals(1, beanDati(tracciato).getNumAddOk());
+		assertEquals(1, beanDati(tracciato).getNumAddKo());
+	}
+
+	private static void attendi(long millisecondi) {
+		try {
+			Thread.sleep(millisecondi);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+		}
 	}
 
 	private JobExecution esegui() throws Exception {

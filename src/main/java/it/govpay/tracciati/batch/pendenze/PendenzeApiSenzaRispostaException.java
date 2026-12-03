@@ -20,18 +20,18 @@
 package it.govpay.tracciati.batch.pendenze;
 
 /**
- * La chiamata a {@code govpay-pendenze-api} non ha dato un esito attribuibile alla riga del
- * tracciato: l'elaborazione va sospesa e ripresa, senza registrare l'operazione.
+ * La chiamata a {@code govpay-pendenze-api} non ha avuto risposta. Il messaggio e' il dettaglio
+ * dell'esito negativo della riga.
  */
-public class PendenzeApiNonDisponibileException extends RuntimeException {
+public class PendenzeApiSenzaRispostaException extends RuntimeException {
 
 	private static final long serialVersionUID = 1L;
 
-	public PendenzeApiNonDisponibileException(String message) {
+	public PendenzeApiSenzaRispostaException(String message) {
 		super(message);
 	}
 
-	public PendenzeApiNonDisponibileException(String message, Throwable cause) {
+	public PendenzeApiSenzaRispostaException(String message, Throwable cause) {
 		super(message, cause);
 	}
 }

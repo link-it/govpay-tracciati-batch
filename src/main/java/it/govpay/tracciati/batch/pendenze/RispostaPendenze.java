@@ -20,7 +20,7 @@
 package it.govpay.tracciati.batch.pendenze;
 
 /**
- * Risposta di {@code govpay-pendenze-api} attribuibile alla riga: esito positivo o rifiuto.
+ * Risposta di {@code govpay-pendenze-api}.
  *
  * @param stato codice di stato HTTP
  * @param body  corpo della risposta, vuoto se assente

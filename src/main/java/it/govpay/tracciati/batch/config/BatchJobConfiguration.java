@@ -121,12 +121,10 @@ public class BatchJobConfiguration {
 
 	@Bean
 	public Step caricamentoPendenzeStep(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			EsecuzioneCaricamento esecuzioneCaricamento, TracciatoRepository tracciatoRepository,
-			SimpleAsyncTaskExecutor caricamentoTaskExecutor) {
+			EsecuzioneCaricamento esecuzioneCaricamento, SimpleAsyncTaskExecutor caricamentoTaskExecutor) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
-				eseguiCaricamento(context, objectMapper, esecuzioneCaricamento, tracciatoRepository,
-						caricamentoTaskExecutor);
+				eseguiCaricamento(context, objectMapper, esecuzioneCaricamento, caricamentoTaskExecutor);
 			}
 			return RepeatStatus.FINISHED;
 		};
@@ -134,13 +132,9 @@ public class BatchJobConfiguration {
 				.tasklet(tasklet, this.transactionManager).build();
 	}
 
-	/**
-	 * Legge le righe del tracciato e le esegue. Se il caricamento e' sospeso salva l'avanzamento
-	 * nel {@code bean_dati}; il tracciato resta in {@code ELABORAZIONE}.
-	 */
+	/** Legge le righe del tracciato e le esegue. */
 	private void eseguiCaricamento(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			EsecuzioneCaricamento esecuzioneCaricamento, TracciatoRepository tracciatoRepository,
-			SimpleAsyncTaskExecutor executor) {
+			EsecuzioneCaricamento esecuzioneCaricamento, SimpleAsyncTaskExecutor executor) {
 		Tracciato tracciato = context.getTracciato();
 		TracciatoPendenza beanDati = context.getBeanDati();
 		if (tracciato.getFormato() == FormatoTracciato.CSV) {
@@ -157,11 +151,7 @@ public class BatchJobConfiguration {
 			righe.add(riga);
 		}
 
-		if (!esecuzioneCaricamento.esegui(tracciato, beanDati, righe, executor)) {
-			context.sospendi();
-			tracciato.setBeanDati(objectMapper.writeValueAsString(beanDati));
-			tracciatoRepository.save(tracciato);
-		}
+		esecuzioneCaricamento.esegui(tracciato, beanDati, righe, executor);
 	}
 
 	// ── Step 2: produzione esito ────────────────────────────────────────────
@@ -170,8 +160,7 @@ public class BatchJobConfiguration {
 	public Step produzioneEsitoStep(ElaborazioneTracciatoContext context, ProduzioneEsitoService produzioneEsitoService,
 			TracciatoRepository tracciatoRepository) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
-			if (context.isPresente() && !context.isSospeso()
-					&& context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
+			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
 				Tracciato tracciato = context.getTracciato();
 				// TODO(anagrafica): per i tracciati CSV passare il template di risposta risolto
 				produzioneEsitoService.produciEsito(tracciato, null);
@@ -189,8 +178,7 @@ public class BatchJobConfiguration {
 	public Step completaCaricamentoStep(ElaborazioneTracciatoContext context,
 			FinalizzazioneTracciatoService finalizzazioneService) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
-			if (context.isPresente() && !context.isSospeso()
-					&& context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
+			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
 				finalizzazioneService.completaCaricamento(context.getTracciato(), context.getBeanDati());
 			}
 			return RepeatStatus.FINISHED;

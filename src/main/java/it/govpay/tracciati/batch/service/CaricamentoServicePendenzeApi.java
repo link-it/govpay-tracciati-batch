@@ -22,6 +22,7 @@ package it.govpay.tracciati.batch.service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 
@@ -52,6 +53,9 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 	private static final List<String> CAMPI_NON_INVIATI = List.of("idA2A", "idPendenza", "nome", "dataCaricamento");
 
 	private static final String STATO_ANNULLATO = "ANNULLATO";
+
+	/** Risposte il cui motivo e' riportato cosi' com'e' nell'esito. */
+	private static final Set<Integer> RIFIUTI = Set.of(400, 403, 404, 409, 422);
 
 	private final PendenzeApiClient client;
 	private final ObjectMapper objectMapper;
@@ -148,13 +152,22 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 	}
 
 	private EsitoCaricamento rifiuto(RispostaPendenze risposta, Long idApplicazione, String idPendenza) {
-		String dettaglio = leggi(risposta.body())
-				.map(CaricamentoServicePendenzeApi::descrizione)
-				.filter(d -> !d.isBlank())
-				.orElse("Richiesta rifiutata da govpay-pendenze-api (HTTP " + risposta.stato() + ")");
-		EsitoCaricamento esito = ko(dettaglio, idApplicazione, idPendenza);
+		EsitoCaricamento esito = ko(dettaglioNegativo(risposta), idApplicazione, idPendenza);
 		esito.setDatiRisposta(risposta.body());
 		return esito;
+	}
+
+	private String dettaglioNegativo(RispostaPendenze risposta) {
+		Optional<String> motivo = leggi(risposta.body())
+				.map(CaricamentoServicePendenzeApi::descrizione)
+				.filter(d -> !d.isBlank());
+		int stato = risposta.stato();
+		if (RIFIUTI.contains(stato)) {
+			return motivo.orElse("Richiesta rifiutata da govpay-pendenze-api (HTTP " + stato + ")");
+		}
+		String dettaglio = "govpay-pendenze-api ha risposto HTTP " + stato
+				+ motivo.map(m -> ": " + m).orElse("");
+		return stato >= 500 ? "Esito incerto, l'operazione potrebbe essere stata eseguita: " + dettaglio : dettaglio;
 	}
 
 	private static EsitoCaricamento ko(String dettaglio, Long idApplicazione, String idPendenza) {

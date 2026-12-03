@@ -20,10 +20,11 @@
 package it.govpay.tracciati.batch.pendenze;
 
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.time.Duration;
 import java.util.List;
-import java.util.Set;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
@@ -43,15 +44,14 @@ import tools.jackson.databind.node.ObjectNode;
  * conto dell'applicazione {@code idA2A}. L'operatore che ha caricato il tracciato e' indicato
  * nell'header {@value #ON_BEHALF_OF_HEADER}.
  *
- * <p>Sono esiti della riga le risposte 2xx e i rifiuti 400, 403, 404, 409 e 422. Ogni altra
- * risposta, e l'assenza di risposta, solleva {@link PendenzeApiNonDisponibileException}.</p>
+ * <p>Ogni chiamata e' eseguita una sola volta. L'assenza di risposta solleva
+ * {@link PendenzeApiSenzaRispostaException}.</p>
  */
 @Component
 public class PendenzeApiClient {
 
 	public static final String ON_BEHALF_OF_HEADER = "GOVPAY-ON-BEHALF-OF";
 
-	private static final Set<Integer> RIFIUTI = Set.of(400, 403, 404, 409, 422);
 	private static final MediaType JSON_PATCH = MediaType.valueOf("application/json-patch+json");
 	private static final String PATH_PENDENZA = "/pendenze/{idA2A}/{idPendenza}";
 
@@ -96,14 +96,14 @@ public class PendenzeApiClient {
 	private RispostaPendenze invia(HttpMethod metodo, String idA2A, String idPendenza, Object corpo,
 			String operatore) {
 		if (!this.configurato) {
-			throw new PendenzeApiNonDisponibileException(
+			throw new PendenzeApiSenzaRispostaException(
 					"URL di govpay-pendenze-api non configurato (govpay.tracciati.pendenze-api.base-url)");
 		}
 		byte[] json = this.objectMapper.writer()
 				.with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
 				.writeValueAsBytes(corpo);
 		try {
-			RispostaPendenze risposta = this.restClient.method(metodo)
+			return this.restClient.method(metodo)
 					.uri(PATH_PENDENZA, idA2A, idPendenza)
 					.headers(headers -> impostaOperatore(headers, operatore))
 					.contentType(metodo == HttpMethod.PATCH ? JSON_PATCH : MediaType.APPLICATION_JSON)
@@ -111,14 +111,26 @@ public class PendenzeApiClient {
 					.body(json)
 					.exchange((request, response) -> new RispostaPendenze(response.getStatusCode().value(),
 							leggi(response.getBody())));
-			if (risposta.ok() || RIFIUTI.contains(risposta.stato())) {
-				return risposta;
-			}
-			throw new PendenzeApiNonDisponibileException(
-					"govpay-pendenze-api ha risposto " + risposta.stato() + " a " + metodo);
 		} catch (RestClientException e) {
-			throw new PendenzeApiNonDisponibileException("govpay-pendenze-api non raggiungibile: " + e.getMessage(), e);
+			if (connessioneFallita(e)) {
+				throw new PendenzeApiSenzaRispostaException("govpay-pendenze-api non raggiungibile: " + e.getMessage(),
+						e);
+			}
+			throw new PendenzeApiSenzaRispostaException(
+					"Esito incerto, l'operazione potrebbe essere stata eseguita: nessuna risposta da govpay-pendenze-api: "
+							+ e.getMessage(),
+					e);
 		}
+	}
+
+	/** True se la connessione non e' stata stabilita, quindi la richiesta non e' partita. */
+	private static boolean connessioneFallita(Throwable errore) {
+		for (Throwable causa = errore; causa != null; causa = causa.getCause()) {
+			if (causa instanceof ConnectException || causa instanceof HttpConnectTimeoutException) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static void impostaOperatore(HttpHeaders headers, String operatore) {

@@ -21,6 +21,8 @@ package it.govpay.tracciati.batch.step.caricamento;
 
 import java.nio.charset.StandardCharsets;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.batch.infrastructure.item.Chunk;
 import org.springframework.batch.infrastructure.item.ItemWriter;
 
@@ -29,6 +31,7 @@ import it.govpay.tracciati.batch.dto.RigaTracciato;
 import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
+import it.govpay.tracciati.batch.pendenze.PendenzeApiSenzaRispostaException;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.service.CaricamentoService;
 
@@ -36,8 +39,17 @@ import it.govpay.tracciati.batch.service.CaricamentoService;
  * Writer del caricamento: per ogni riga esegue l'inserimento o l'annullamento della pendenza
  * (delegato a {@link CaricamentoService}) e registra subito la relativa {@link Operazione}
  * (una per {@code (idTracciato, linea)}).
+ *
+ * <p>Prima dell'esecuzione l'operazione e' registrata con esito negativo
+ * {@value #ESITO_NON_NOTO}, poi aggiornata con l'esito ottenuto: una riga interrotta non viene
+ * eseguita di nuovo. Qualsiasi errore nell'esecuzione e' l'esito negativo della riga.</p>
  */
 public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
+
+	static final String ESITO_NON_NOTO =
+			"Esito non noto, l'operazione potrebbe essere stata eseguita: elaborazione interrotta";
+
+	private static final Logger log = LoggerFactory.getLogger(CaricamentoItemWriter.class);
 
 	private static final int MAX_DETTAGLIO = 255;
 
@@ -59,6 +71,9 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 	@Override
 	public void write(Chunk<? extends RigaTracciato> chunk) {
 		for (RigaTracciato riga : chunk) {
+			if (riga.isValida()) {
+				salvaOperazione(riga, EsitoCaricamento.ko(ESITO_NON_NOTO));
+			}
 			salvaOperazione(riga, elabora(riga));
 		}
 	}
@@ -67,10 +82,18 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 		if (!riga.isValida()) {
 			return EsitoCaricamento.ko(riga.getErrore());
 		}
-		if (riga.getTipoOperazione() == TipoOperazione.ADD) {
-			return this.caricamentoService.caricaPendenza(riga.getPendenza(), this.tracciato);
+		try {
+			if (riga.getTipoOperazione() == TipoOperazione.ADD) {
+				return this.caricamentoService.caricaPendenza(riga.getPendenza(), this.tracciato);
+			}
+			return this.caricamentoService.annullaPendenza(riga.getAnnullamento(), this.tracciato);
+		} catch (PendenzeApiSenzaRispostaException e) {
+			log.warn("Tracciato {}, linea {}: {}", this.tracciato.getId(), riga.getLinea(), e.getMessage());
+			return EsitoCaricamento.ko(e.getMessage());
+		} catch (RuntimeException e) {
+			log.error("Tracciato {}, linea {}: errore imprevisto", this.tracciato.getId(), riga.getLinea(), e);
+			return EsitoCaricamento.ko("Errore imprevisto, l'operazione potrebbe essere stata eseguita: " + e.getMessage());
 		}
-		return this.caricamentoService.annullaPendenza(riga.getAnnullamento(), this.tracciato);
 	}
 
 	private void salvaOperazione(RigaTracciato riga, EsitoCaricamento esito) {
