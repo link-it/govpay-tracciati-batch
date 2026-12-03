@@ -36,6 +36,7 @@ public class EsitoCaricamento {
 	private String numeroAvviso;
 	private String codVersamentoEnte;
 	private Long idApplicazione;
+	private byte[] datiRisposta;
 
 	public static EsitoCaricamento ko(String dettaglio) {
 		return EsitoCaricamento.builder()

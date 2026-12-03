@@ -20,57 +20,47 @@
 package it.govpay.tracciati.batch.step.caricamento;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Date;
 
 import org.springframework.batch.infrastructure.item.Chunk;
 import org.springframework.batch.infrastructure.item.ItemWriter;
 
 import it.govpay.tracciati.batch.dto.EsitoCaricamento;
 import it.govpay.tracciati.batch.dto.RigaTracciato;
-import it.govpay.tracciati.batch.dto.TracciatoPendenza;
 import it.govpay.tracciati.batch.entity.Operazione;
-import it.govpay.tracciati.batch.entity.StatoOperazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.service.CaricamentoService;
 
 /**
- * Writer dello step di caricamento: per ogni riga esegue il caricamento/annullamento della
- * pendenza (delegato a {@link CaricamentoService}), registra l'{@link Operazione} corrispondente
- * (upsert idempotente per {@code (idTracciato, linea)}) e aggiorna i contatori del {@code bean_dati}.
- *
- * <p>La persistenza del {@code bean_dati}/stato del tracciato sul DB avviene a livello di step
- * (commit del chunk) e sarà cablata in fase di assemblaggio dello step; qui i contatori sono
- * aggiornati in memoria sull'oggetto {@link TracciatoPendenza} associato.</p>
+ * Writer del caricamento: per ogni riga esegue l'inserimento o l'annullamento della pendenza
+ * (delegato a {@link CaricamentoService}) e registra subito la relativa {@link Operazione}
+ * (una per {@code (idTracciato, linea)}).
  */
 public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
+
+	private static final int MAX_DETTAGLIO = 255;
 
 	private final CaricamentoService caricamentoService;
 	private final OperazioneRepository operazioneRepository;
 
 	private Tracciato tracciato;
-	private TracciatoPendenza beanDati;
 
 	public CaricamentoItemWriter(CaricamentoService caricamentoService, OperazioneRepository operazioneRepository) {
 		this.caricamentoService = caricamentoService;
 		this.operazioneRepository = operazioneRepository;
 	}
 
-	/** Associa il tracciato corrente e il bean di stato su cui accumulare i contatori. */
-	public void bind(Tracciato tracciato, TracciatoPendenza beanDati) {
+	/** Associa il tracciato corrente. */
+	public void bind(Tracciato tracciato) {
 		this.tracciato = tracciato;
-		this.beanDati = beanDati;
 	}
 
 	@Override
 	public void write(Chunk<? extends RigaTracciato> chunk) {
 		for (RigaTracciato riga : chunk) {
-			EsitoCaricamento esito = elabora(riga);
-			salvaOperazione(riga, esito);
-			aggiornaContatori(riga, esito);
+			salvaOperazione(riga, elabora(riga));
 		}
-		this.beanDati.setDataUltimoAggiornamento(new Date());
 	}
 
 	private EsitoCaricamento elabora(RigaTracciato riga) {
@@ -96,6 +86,7 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 		if (riga.getJsonRichiesta() != null) {
 			operazione.setDatiRichiesta(riga.getJsonRichiesta().getBytes(StandardCharsets.UTF_8));
 		}
+		operazione.setDatiRisposta(esito.getDatiRisposta());
 		operazione.setDettaglioEsito(tronca(esito.getDettaglioEsito()));
 		operazione.setCodVersamentoEnte(risolviCodVersamentoEnte(riga, esito));
 		operazione.setIdApplicazione(esito.getIdApplicazione());
@@ -106,34 +97,12 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 		this.operazioneRepository.save(operazione);
 	}
 
-	private synchronized void aggiornaContatori(RigaTracciato riga, EsitoCaricamento esito) {
-		// sincronizzato: in step multi-thread piu' chunk aggiornano gli stessi contatori del bean_dati
-		boolean ok = esito.getStato() == StatoOperazione.ESEGUITO_OK;
-		if (riga.getTipoOperazione() == TipoOperazione.ADD) {
-			if (ok) {
-				this.beanDati.setNumAddOk(this.beanDati.getNumAddOk() + 1);
-			} else {
-				this.beanDati.setNumAddKo(this.beanDati.getNumAddKo() + 1);
-				this.beanDati.setDescrizioneStepElaborazione(esito.getDettaglioEsito());
-			}
-			this.beanDati.setLineaElaborazioneAdd(this.beanDati.getLineaElaborazioneAdd() + 1);
-		} else {
-			if (ok) {
-				this.beanDati.setNumDelOk(this.beanDati.getNumDelOk() + 1);
-			} else {
-				this.beanDati.setNumDelKo(this.beanDati.getNumDelKo() + 1);
-				this.beanDati.setDescrizioneStepElaborazione(esito.getDettaglioEsito());
-			}
-			this.beanDati.setLineaElaborazioneDel(this.beanDati.getLineaElaborazioneDel() + 1);
-		}
-	}
-
 	private String risolviCodVersamentoEnte(RigaTracciato riga, EsitoCaricamento esito) {
 		if (esito.getCodVersamentoEnte() != null) {
 			return esito.getCodVersamentoEnte();
 		}
 		if (riga.getPendenza() != null) {
-			return riga.getPendenza().getIdPendenza();
+			return riga.getPendenza().path("idPendenza").asString(null);
 		}
 		if (riga.getAnnullamento() != null) {
 			return riga.getAnnullamento().getIdPendenza();
@@ -145,6 +114,6 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 		if (dettaglio == null) {
 			return null;
 		}
-		return dettaglio.length() > 255 ? dettaglio.substring(0, 255) : dettaglio;
+		return dettaglio.length() > MAX_DETTAGLIO ? dettaglio.substring(0, MAX_DETTAGLIO) : dettaglio;
 	}
 }

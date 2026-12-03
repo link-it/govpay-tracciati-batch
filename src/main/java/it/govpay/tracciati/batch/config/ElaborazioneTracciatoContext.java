@@ -51,6 +51,7 @@ public class ElaborazioneTracciatoContext {
 	private final Long idTracciato;
 
 	private boolean caricato = false;
+	private boolean sospeso = false;
 	private Tracciato tracciato;
 	private TracciatoPendenza beanDati;
 
@@ -81,6 +82,15 @@ public class ElaborazioneTracciatoContext {
 					? this.objectMapper.readValue(bd, TracciatoPendenza.class)
 					: new TracciatoPendenza();
 		}
+	}
+
+	/** Interrompe l'elaborazione in questa esecuzione, lasciando il tracciato nel suo stato. */
+	public void sospendi() {
+		this.sospeso = true;
+	}
+
+	public boolean isSospeso() {
+		return this.sospeso;
 	}
 
 	/** True se c'è un tracciato da elaborare in questa esecuzione. */

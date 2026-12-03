@@ -37,11 +37,19 @@ public interface VersamentoRepository extends JpaRepository<Versamento, Long> {
 	/** Posizione già presente per (applicazione, cod versamento ente): vincolo di unicità su DB. */
 	Optional<Versamento> findByIdApplicazioneAndCodVersamentoEnte(Long idApplicazione, String codVersamentoEnte);
 
+	/** Riferimenti della pendenza di un'applicazione, senza caricare l'intera riga. */
+	@Query("SELECT new it.govpay.tracciati.batch.repository.RiferimentoVersamento("
+			+ "v.id, v.idDominio, v.statoVersamento, v.iuvVersamento) FROM Versamento v "
+			+ "WHERE v.idApplicazione = :idApplicazione AND v.codVersamentoEnte = :codVersamentoEnte")
+	Optional<RiferimentoVersamento> findRiferimento(@Param("idApplicazione") Long idApplicazione,
+			@Param("codVersamentoEnte") String codVersamentoEnte);
+
 	/**
 	 * Posizioni debitorie di un tracciato per cui produrre l'avviso: quelle con numero avviso,
-	 * collegate al tracciato tramite le operazioni di caricamento ({@code operazioni.id_versamento}).
+	 * collegate al tracciato tramite le operazioni di inserimento ({@code operazioni.id_versamento}).
 	 */
 	@Query("SELECT v FROM Versamento v WHERE v.numeroAvviso IS NOT NULL AND v.id IN "
-			+ "(SELECT o.idVersamento FROM Operazione o WHERE o.idTracciato = :idTracciato AND o.idVersamento IS NOT NULL)")
+			+ "(SELECT o.idVersamento FROM Operazione o WHERE o.idTracciato = :idTracciato AND o.idVersamento IS NOT NULL "
+			+ "AND o.tipoOperazione = it.govpay.tracciati.batch.entity.TipoOperazione.ADD)")
 	List<Versamento> findVersamentiDaStampare(@Param("idTracciato") Long idTracciato, Pageable pageable);
 }

@@ -21,6 +21,7 @@ package it.govpay.tracciati.batch.dto;
 
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import lombok.Data;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Item elaborato dal batch: una singola operazione (linea) di un tracciato.
@@ -38,8 +39,8 @@ public class RigaTracciato {
 	/** Payload originale della richiesta in JSON (persistito in operazioni.dati_richiesta). */
 	private String jsonRichiesta;
 
-	/** Pendenza da inserire (valorizzata per le operazioni ADD). */
-	private PendenzaPost pendenza;
+	/** Pendenza da inserire, come presente nel tracciato (valorizzata per le operazioni ADD). */
+	private ObjectNode pendenza;
 
 	/** Annullamento (valorizzato per le operazioni DEL). */
 	private AnnullamentoPendenza annullamento;

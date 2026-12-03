@@ -23,19 +23,20 @@ import java.util.List;
 
 import org.springframework.batch.infrastructure.item.ItemReader;
 
-import it.govpay.tracciati.batch.dto.PendenzaPost;
 import it.govpay.tracciati.batch.dto.RigaTracciato;
 import it.govpay.tracciati.batch.dto.TracciatoPendenza;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.service.TrasformazioneCsvService;
 import it.govpay.tracciati.batch.util.CsvTracciatoUtils;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Reader di un tracciato in formato CSV: per ogni riga (saltate intestazione e righe già elaborate)
  * applica il template FreeMarker di richiesta per ottenere il JSON della pendenza e lo parsa in
- * {@link PendenzaPost}. Il CSV gestisce solo operazioni di inserimento (ADD).
+ * oggetto JSON. Il CSV gestisce solo operazioni di inserimento (ADD).
  */
 public class CsvTracciatoItemReader implements ItemReader<RigaTracciato> {
 
@@ -77,8 +78,10 @@ public class CsvTracciatoItemReader implements ItemReader<RigaTracciato> {
 		this.cursor++;
 
 		String jsonPendenza = this.trasformazioneCsvService.trasformaRigaCsv(this.templateRichiesta, rigaCsv, this.codDominio, this.codTipoVersamento);
-		PendenzaPost pendenza = this.objectMapper.readValue(jsonPendenza, PendenzaPost.class);
-		pendenza.setIdDominio(this.codDominio);
+		ObjectNode pendenza = (ObjectNode) this.objectMapper.reader()
+				.with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+				.readTree(jsonPendenza);
+		pendenza.put("idDominio", this.codDominio);
 
 		RigaTracciato riga = new RigaTracciato();
 		riga.setLinea(linea);

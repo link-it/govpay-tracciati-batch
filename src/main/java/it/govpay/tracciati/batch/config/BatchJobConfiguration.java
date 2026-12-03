@@ -50,17 +50,14 @@ import it.govpay.tracciati.batch.entity.StatoElaborazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.entity.Versamento;
 import it.govpay.tracciati.batch.listener.BatchExecutionRecapListener;
-import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.repository.TracciatoRepository;
 import it.govpay.tracciati.batch.repository.VersamentoRepository;
-import it.govpay.tracciati.batch.service.CaricamentoService;
 import it.govpay.tracciati.batch.service.FinalizzazioneTracciatoService;
 import it.govpay.tracciati.batch.service.ProduzioneEsitoService;
 import it.govpay.tracciati.batch.stampe.StampaAvvisoService;
 import it.govpay.tracciati.batch.stampe.ZipStampeBuilder;
 import it.govpay.tracciati.batch.stampe.ZipStampeStore;
-import it.govpay.tracciati.batch.step.caricamento.CaricamentoItemProcessor;
-import it.govpay.tracciati.batch.step.caricamento.CaricamentoItemWriter;
+import it.govpay.tracciati.batch.step.caricamento.EsecuzioneCaricamento;
 import it.govpay.tracciati.batch.step.caricamento.JsonTracciatoItemReader;
 import tools.jackson.databind.ObjectMapper;
 
@@ -124,12 +121,12 @@ public class BatchJobConfiguration {
 
 	@Bean
 	public Step caricamentoPendenzeStep(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			CaricamentoItemProcessor caricamentoItemProcessor, CaricamentoService caricamentoService,
-			OperazioneRepository operazioneRepository, SimpleAsyncTaskExecutor caricamentoTaskExecutor) {
+			EsecuzioneCaricamento esecuzioneCaricamento, TracciatoRepository tracciatoRepository,
+			SimpleAsyncTaskExecutor caricamentoTaskExecutor) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
-				eseguiCaricamento(context, objectMapper, caricamentoItemProcessor, caricamentoService,
-						operazioneRepository, caricamentoTaskExecutor);
+				eseguiCaricamento(context, objectMapper, esecuzioneCaricamento, tracciatoRepository,
+						caricamentoTaskExecutor);
 			}
 			return RepeatStatus.FINISHED;
 		};
@@ -138,15 +135,12 @@ public class BatchJobConfiguration {
 	}
 
 	/**
-	 * Caricamento delle pendenze del tracciato in lotti paralleli (dimensione lotto e pool da
-	 * properties), come i {@code CaricamentoTracciatoThread} della procedura legacy. Reader e writer
-	 * sono costruiti sul thread principale (accesso al contesto {@code @JobScope}); i lotti vengono
-	 * processati sui thread del pool usando solo componenti singleton, evitando l'accesso agli scope
-	 * job/step dai thread worker.
+	 * Legge le righe del tracciato e le esegue. Se il caricamento e' sospeso salva l'avanzamento
+	 * nel {@code bean_dati}; il tracciato resta in {@code ELABORAZIONE}.
 	 */
 	private void eseguiCaricamento(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			CaricamentoItemProcessor processor, CaricamentoService caricamentoService,
-			OperazioneRepository operazioneRepository, SimpleAsyncTaskExecutor executor) {
+			EsecuzioneCaricamento esecuzioneCaricamento, TracciatoRepository tracciatoRepository,
+			SimpleAsyncTaskExecutor executor) {
 		Tracciato tracciato = context.getTracciato();
 		TracciatoPendenza beanDati = context.getBeanDati();
 		if (tracciato.getFormato() == FormatoTracciato.CSV) {
@@ -157,33 +151,16 @@ public class BatchJobConfiguration {
 
 		JsonTracciatoItemReader reader = new JsonTracciatoItemReader(objectMapper);
 		reader.bind(tracciato, beanDati);
-		CaricamentoItemWriter writer = new CaricamentoItemWriter(caricamentoService, operazioneRepository);
-		writer.bind(tracciato, beanDati);
-
 		List<RigaTracciato> righe = new ArrayList<>();
 		RigaTracciato riga;
 		while ((riga = reader.read()) != null) {
 			righe.add(riga);
 		}
 
-		int lotto = this.batchProperties.getCaricamentoChunkSize();
-		List<CompletableFuture<Void>> futures = new ArrayList<>();
-		for (int i = 0; i < righe.size(); i += lotto) {
-			List<RigaTracciato> sottoInsieme = List.copyOf(righe.subList(i, Math.min(i + lotto, righe.size())));
-			futures.add(CompletableFuture.runAsync(() -> elaboraLotto(processor, writer, sottoInsieme), executor));
-		}
-		CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-	}
-
-	private void elaboraLotto(CaricamentoItemProcessor processor, CaricamentoItemWriter writer, List<RigaTracciato> righe) {
-		try {
-			List<RigaTracciato> elaborate = new ArrayList<>(righe.size());
-			for (RigaTracciato riga : righe) {
-				elaborate.add(processor.process(riga));
-			}
-			writer.write(new org.springframework.batch.infrastructure.item.Chunk<>(elaborate));
-		} catch (Exception e) {
-			throw new java.util.concurrent.CompletionException(e);
+		if (!esecuzioneCaricamento.esegui(tracciato, beanDati, righe, executor)) {
+			context.sospendi();
+			tracciato.setBeanDati(objectMapper.writeValueAsString(beanDati));
+			tracciatoRepository.save(tracciato);
 		}
 	}
 
@@ -193,7 +170,8 @@ public class BatchJobConfiguration {
 	public Step produzioneEsitoStep(ElaborazioneTracciatoContext context, ProduzioneEsitoService produzioneEsitoService,
 			TracciatoRepository tracciatoRepository) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
-			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
+			if (context.isPresente() && !context.isSospeso()
+					&& context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
 				Tracciato tracciato = context.getTracciato();
 				// TODO(anagrafica): per i tracciati CSV passare il template di risposta risolto
 				produzioneEsitoService.produciEsito(tracciato, null);
@@ -211,7 +189,8 @@ public class BatchJobConfiguration {
 	public Step completaCaricamentoStep(ElaborazioneTracciatoContext context,
 			FinalizzazioneTracciatoService finalizzazioneService) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
-			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
+			if (context.isPresente() && !context.isSospeso()
+					&& context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
 				finalizzazioneService.completaCaricamento(context.getTracciato(), context.getBeanDati());
 			}
 			return RepeatStatus.FINISHED;

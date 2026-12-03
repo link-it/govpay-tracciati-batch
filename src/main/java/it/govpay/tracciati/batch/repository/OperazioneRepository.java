@@ -21,11 +21,16 @@ package it.govpay.tracciati.batch.repository;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import it.govpay.tracciati.batch.entity.Operazione;
+import it.govpay.tracciati.batch.entity.StatoOperazione;
+import it.govpay.tracciati.batch.entity.TipoOperazione;
 
 /**
  * Repository delle operazioni (esiti per linea) di un tracciato.
@@ -37,6 +42,18 @@ public interface OperazioneRepository extends JpaRepository<Operazione, Long> {
 	 * in ripartenza (una linea elaborata due volte deve aggiornare, non duplicare).
 	 */
 	Optional<Operazione> findByIdTracciatoAndLineaElaborazione(Long idTracciato, Long lineaElaborazione);
+
+	/** Linee del tracciato che hanno gia' un esito. */
+	@Query("SELECT o.lineaElaborazione FROM Operazione o WHERE o.idTracciato = :idTracciato")
+	Set<Long> findLineeElaborate(@Param("idTracciato") Long idTracciato);
+
+	/** Numero di operazioni del tracciato per tipo ed esito. */
+	long countByIdTracciatoAndTipoOperazioneAndStato(Long idTracciato, TipoOperazione tipoOperazione,
+			StatoOperazione stato);
+
+	/** Ultima operazione, in ordine di linea, con l'esito indicato. */
+	Optional<Operazione> findFirstByIdTracciatoAndStatoOrderByLineaElaborazioneDesc(Long idTracciato,
+			StatoOperazione stato);
 
 	/** Numero di operazioni già registrate per il tracciato. */
 	long countByIdTracciato(Long idTracciato);

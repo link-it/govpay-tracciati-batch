@@ -34,36 +34,34 @@ import org.junit.jupiter.api.Test;
 import org.springframework.batch.infrastructure.item.Chunk;
 
 import it.govpay.tracciati.batch.dto.EsitoCaricamento;
-import it.govpay.tracciati.batch.dto.PendenzaPost;
 import it.govpay.tracciati.batch.dto.RigaTracciato;
-import it.govpay.tracciati.batch.dto.TracciatoPendenza;
 import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.StatoOperazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.service.CaricamentoService;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 class CaricamentoItemWriterTest {
 
 	private final CaricamentoService caricamentoService = mock(CaricamentoService.class);
 	private final OperazioneRepository operazioneRepository = mock(OperazioneRepository.class);
 
-	private CaricamentoItemWriter nuovoWriter(Tracciato tracciato, TracciatoPendenza beanDati) {
+	private CaricamentoItemWriter nuovoWriter(Tracciato tracciato) {
 		when(this.operazioneRepository.findByIdTracciatoAndLineaElaborazione(any(), any())).thenReturn(Optional.empty());
 		when(this.operazioneRepository.save(any(Operazione.class))).thenAnswer(inv -> inv.getArgument(0));
 		CaricamentoItemWriter writer = new CaricamentoItemWriter(this.caricamentoService, this.operazioneRepository);
-		writer.bind(tracciato, beanDati);
+		writer.bind(tracciato);
 		return writer;
 	}
 
 	@Test
-	void addValidaRegistraOperazioneOkEIncrementaContatori() throws Exception {
+	void addValidaRegistraOperazioneOk() throws Exception {
 		Tracciato tracciato = Tracciato.builder().id(1L).codDominio("DOM01").build();
-		TracciatoPendenza beanDati = new TracciatoPendenza();
 
-		PendenzaPost pendenza = new PendenzaPost();
-		pendenza.setIdPendenza("P1");
+		ObjectNode pendenza = JsonMapper.builder().build().createObjectNode().put("idPendenza", "P1");
 		RigaTracciato riga = new RigaTracciato();
 		riga.setLinea(1L);
 		riga.setTipoOperazione(TipoOperazione.ADD);
@@ -77,32 +75,26 @@ class CaricamentoItemWriterTest {
 						.codVersamentoEnte("P1")
 						.build());
 
-		CaricamentoItemWriter writer = nuovoWriter(tracciato, beanDati);
+		CaricamentoItemWriter writer = nuovoWriter(tracciato);
 		writer.write(new Chunk<>(List.of(riga)));
 
 		verify(this.operazioneRepository, times(1)).save(any(Operazione.class));
-		assertEquals(1, beanDati.getNumAddOk());
-		assertEquals(0, beanDati.getNumAddKo());
-		assertEquals(1, beanDati.getLineaElaborazioneAdd());
 	}
 
 	@Test
 	void rigaNonValidaRegistraKoSenzaChiamareIlServizio() throws Exception {
 		Tracciato tracciato = Tracciato.builder().id(1L).codDominio("DOM01").build();
-		TracciatoPendenza beanDati = new TracciatoPendenza();
 
 		RigaTracciato riga = new RigaTracciato();
 		riga.setLinea(1L);
 		riga.setTipoOperazione(TipoOperazione.ADD);
-		riga.setPendenza(new PendenzaPost());
+		riga.setPendenza(JsonMapper.builder().build().createObjectNode());
 		riga.setErrore("idPendenza obbligatorio");
 
-		CaricamentoItemWriter writer = nuovoWriter(tracciato, beanDati);
+		CaricamentoItemWriter writer = nuovoWriter(tracciato);
 		writer.write(new Chunk<>(List.of(riga)));
 
 		verify(this.caricamentoService, times(0)).caricaPendenza(any(), any());
 		verify(this.operazioneRepository, times(1)).save(any(Operazione.class));
-		assertEquals(0, beanDati.getNumAddOk());
-		assertEquals(1, beanDati.getNumAddKo());
 	}
 }
