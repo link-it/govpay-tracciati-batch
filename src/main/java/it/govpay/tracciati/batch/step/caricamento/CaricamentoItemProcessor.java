@@ -37,6 +37,9 @@ public class CaricamentoItemProcessor implements ItemProcessor<RigaTracciato, Ri
 
 	@Override
 	public RigaTracciato process(RigaTracciato item) {
+		if (!item.isValida()) {
+			return item;
+		}
 		switch (item.getTipoOperazione()) {
 		case ADD:
 			validaInserimento(item);

@@ -173,6 +173,18 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <!-- Lettura e scrittura delle righe nei template dei tracciati CSV -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-csv</artifactId>
+        </dependency>
+
+        <!-- Lettura delle date nei template dei tracciati CSV -->
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-lang3</artifactId>
+        </dependency>
+
         <!-- FreeMarker: trasformazione template CSV -> JSON pendenza (per tipo versamento).
              Versione gestita dal govpay-bom (freemarker.version): una versione
              esplicita qui prevarrebbe sul bom e ne bloccherebbe gli aggiornamenti

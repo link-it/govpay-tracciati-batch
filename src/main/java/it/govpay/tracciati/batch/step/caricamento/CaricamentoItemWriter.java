@@ -89,7 +89,7 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 
 	private EsitoCaricamento elabora(RigaTracciato riga) {
 		if (!riga.isValida()) {
-			return EsitoCaricamento.ko(FaultEsito.richiestaNonValida(riga.getErrore()));
+			return scarto(riga);
 		}
 		try {
 			if (riga.getTipoOperazione() == TipoOperazione.ADD) {
@@ -104,6 +104,14 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 			return EsitoCaricamento.ko(FaultEsito.erroreInterno(
 					"Errore imprevisto, l'operazione potrebbe essere stata eseguita: " + e.getMessage()));
 		}
+	}
+
+	private static EsitoCaricamento scarto(RigaTracciato riga) {
+		if (riga.getCodiceScarto() == null) {
+			return EsitoCaricamento.ko(FaultEsito.richiestaNonValida(riga.getErrore()));
+		}
+		return EsitoCaricamento.ko(riga.getCodiceScarto(), new FaultEsito("RICHIESTA", riga.getCodiceScarto(),
+				"Errore durante la trasformazione", riga.getErrore()));
 	}
 
 	private void salvaOperazione(RigaTracciato riga, EsitoCaricamento esito) {

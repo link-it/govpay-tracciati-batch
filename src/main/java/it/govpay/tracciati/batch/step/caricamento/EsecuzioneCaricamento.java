@@ -33,6 +33,7 @@ import org.springframework.stereotype.Component;
 import it.govpay.tracciati.batch.config.BatchProperties;
 import it.govpay.tracciati.batch.dto.RigaTracciato;
 import it.govpay.tracciati.batch.dto.TracciatoPendenza;
+import it.govpay.tracciati.batch.entity.FormatoTracciato;
 import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.StatoOperazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
@@ -42,8 +43,9 @@ import it.govpay.tracciati.batch.service.CaricamentoService;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Esegue le righe di un tracciato: prima tutti gli inserimenti, poi gli annullamenti. Le righe
- * che hanno gia' un esito sono saltate. Le sequenze di righe dipendenti
+ * Esegue le righe di un tracciato: per il JSON prima tutti gli inserimenti, poi gli annullamenti;
+ * per il CSV inserimenti e annullamenti insieme, nell'ordine del file. Le righe che hanno gia' un
+ * esito sono saltate. Le sequenze di righe dipendenti
  * ({@link SequenzeRighe}) sono distribuite in lotti paralleli.
  *
  * <p>Al termine i contatori del {@code bean_dati} sono ricalcolati dalle operazioni
@@ -77,14 +79,23 @@ public class EsecuzioneCaricamento {
 		writer.bind(tracciato);
 		Set<Long> elaborate = this.operazioneRepository.findLineeElaborate(tracciato.getId());
 
-		for (TipoOperazione tipo : List.of(TipoOperazione.ADD, TipoOperazione.DEL)) {
-			List<RigaTracciato> daElaborare = righe.stream()
-					.filter(riga -> riga.getTipoOperazione() == tipo && !elaborate.contains(riga.getLinea()))
-					.toList();
-			eseguiInParallelo(SequenzeRighe.di(daElaborare, this.documentiSalvati.di(daElaborare)), writer, executor);
+		List<RigaTracciato> daElaborare = righe.stream()
+				.filter(riga -> !elaborate.contains(riga.getLinea()))
+				.toList();
+		if (tracciato.getFormato() == FormatoTracciato.CSV) {
+			eseguiFase(daElaborare, writer, executor);
+		} else {
+			for (TipoOperazione tipo : List.of(TipoOperazione.ADD, TipoOperazione.DEL)) {
+				eseguiFase(daElaborare.stream().filter(riga -> riga.getTipoOperazione() == tipo).toList(), writer,
+						executor);
+			}
 		}
 
 		aggiornaContatori(tracciato.getId(), beanDati);
+	}
+
+	private void eseguiFase(List<RigaTracciato> righe, CaricamentoItemWriter writer, AsyncTaskExecutor executor) {
+		eseguiInParallelo(SequenzeRighe.di(righe, this.documentiSalvati.di(righe)), writer, executor);
 	}
 
 	private void eseguiInParallelo(List<List<RigaTracciato>> sequenze, CaricamentoItemWriter writer,

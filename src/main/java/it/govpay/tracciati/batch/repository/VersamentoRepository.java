@@ -58,6 +58,22 @@ public interface VersamentoRepository extends JpaRepository<Versamento, Long> {
 			@Param("codici") Collection<String> codici);
 
 	/**
+	 * Dati di una pendenza per il file di esito: numero avviso, codice del tipo pendenza, id e
+	 * codice del documento, poi tipo, identificativo, anagrafica, indirizzo, civico, cap,
+	 * localita, provincia, nazione, email e cellulare del debitore.
+	 */
+	@Query(value = "SELECT v.numero_avviso, t.cod_tipo_versamento, d.id, d.cod_documento, b.tipo, "
+			+ "b.identificativo, b.anagrafica, b.indirizzo, b.civico, b.cap, b.localita, b.provincia, "
+			+ "b.nazione, b.email, b.cellulare FROM versamenti v "
+			+ "LEFT JOIN tipi_versamento t ON t.id = v.id_tipo_versamento "
+			+ "LEFT JOIN opzioni_pagamento o ON o.id = v.id_opzione_pagamento "
+			+ "LEFT JOIN pd_debitori p ON p.id = o.id_pd_debitore "
+			+ "LEFT JOIN debitori b ON b.id = p.id_debitore "
+			+ "LEFT JOIN documenti d ON d.id = p.id_documento "
+			+ "WHERE v.id_applicazione = :idApplicazione AND v.cod_versamento_ente = :codice", nativeQuery = true)
+	List<Object[]> findDatiEsito(@Param("idApplicazione") Long idApplicazione, @Param("codice") String codice);
+
+	/**
 	 * Posizioni debitorie di un tracciato per cui produrre l'avviso: quelle con numero avviso,
 	 * collegate al tracciato tramite le operazioni di inserimento ({@code operazioni.id_versamento}).
 	 */

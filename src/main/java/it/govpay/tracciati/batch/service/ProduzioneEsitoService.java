@@ -25,8 +25,11 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
@@ -47,23 +50,23 @@ import tools.jackson.databind.ObjectMapper;
  * {@code dati_risposta}) o CSV (template FreeMarker di risposta).
  * Imposta {@code raw_esito} e {@code file_name_esito} sul tracciato.
  *
- * <p>Nota (enrichment): l'esito CSV espone al template le variabili disponibili dalle operazioni
- * ({@code headerRisposta}, {@code idDominio}, {@code idTipoVersamento}, {@code esitoOperazione},
- * {@code descrizioneEsitoOperazione}, {@code tipoOperazione}). Le variabili {@code versamento},
- * {@code documento}, {@code dominio}, {@code applicazione} — presenti nel legacy — richiedono
- * lookup aggiuntivi e saranno aggiunte insieme a CaricamentoService.</p>
+ * <p>Nel CSV ogni operazione e' scritta come la produce il template; se il template fallisce, la
+ * riga riporta che la scrittura dell'esito non e' riuscita.</p>
  */
 @Service
 public class ProduzioneEsitoService {
 
 	private static final int PAGE_SIZE = 500;
+	private static final Logger log = LoggerFactory.getLogger(ProduzioneEsitoService.class);
 
 	private final OperazioneRepository operazioneRepository;
 	private final ObjectMapper objectMapper;
 	private final TrasformazioneCsvService trasformazioneCsvService;
+	private final VariabiliEsitoCsv variabiliEsitoCsv;
 
 	public ProduzioneEsitoService(OperazioneRepository operazioneRepository, ObjectMapper objectMapper,
-			TrasformazioneCsvService trasformazioneCsvService) {
+			TrasformazioneCsvService trasformazioneCsvService, VariabiliEsitoCsv variabiliEsitoCsv) {
+		this.variabiliEsitoCsv = variabiliEsitoCsv;
 		this.operazioneRepository = operazioneRepository;
 		this.objectMapper = objectMapper;
 		this.trasformazioneCsvService = trasformazioneCsvService;
@@ -122,25 +125,29 @@ public class ProduzioneEsitoService {
 		if (!header.endsWith("\n")) {
 			sb.append('\n');
 		}
-		forEachOperazione(tracciato.getId(), op -> {
-			Map<String, Object> model = new HashMap<>();
-			model.put("headerRisposta", header);
-			if (tracciato.getCodDominio() != null) {
-				model.put("idDominio", tracciato.getCodDominio());
-			}
-			if (tracciato.getCodTipoVersamento() != null) {
-				model.put("idTipoVersamento", tracciato.getCodTipoVersamento());
-			}
-			model.put("esitoOperazione", op.getStato() != null ? op.getStato().name() : "");
-			model.put("descrizioneEsitoOperazione", op.getDettaglioEsito() != null ? op.getDettaglioEsito() : "");
-			model.put("tipoOperazione", op.getTipoOperazione() != null ? op.getTipoOperazione().name() : "");
-			String riga = this.trasformazioneCsvService.applica("csvRisposta", templateCsv.templateRispostaBase64(), model);
-			sb.append(riga);
-			if (!riga.endsWith("\n")) {
-				sb.append('\n');
-			}
-		});
+		forEachOperazione(tracciato.getId(), op -> sb.append(rigaCsv(tracciato, templateCsv, op)));
 		return sb.toString().getBytes(StandardCharsets.UTF_8);
+	}
+
+	private String rigaCsv(Tracciato tracciato, EsitoCsvTemplate templateCsv, Operazione op) {
+		EsitoOperazionePendenza esito = leggiEsito(op);
+		Map<String, Object> variabili = new HashMap<>();
+		variabili.put("headerRisposta", templateCsv.headerRisposta());
+		this.variabiliEsitoCsv.aggiungi(variabili, tracciato, esito);
+		variabili.put("esitoOperazione", op.getStato().name());
+		if (esito.getDescrizioneEsito() != null) {
+			variabili.put("descrizioneEsitoOperazione", esito.getDescrizioneEsito());
+		}
+		variabili.put("tipoOperazione", op.getTipoOperazione().name());
+		try {
+			return this.trasformazioneCsvService.applica("csvRisposta", templateCsv.templateRispostaBase64(), variabili);
+		} catch (IllegalStateException e) {
+			log.warn("Tracciato {}, linea {}: {}", tracciato.getId(), op.getLineaElaborazione(), e.getMessage());
+			return MessageFormat.format(
+					"Pendenza [IdA2A:{0}, Id:{1}] con esito ''{2}'': scrittura dell''esito sul file csv conclusa con errore.\n",
+					Objects.toString(esito.getIdA2A(), "-"), Objects.toString(esito.getIdPendenza(), "-"),
+					op.getStato());
+		}
 	}
 
 	private EsitoOperazionePendenza leggiEsito(Operazione op) {

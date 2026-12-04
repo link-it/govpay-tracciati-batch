@@ -40,6 +40,7 @@ import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.StatoOperazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
+import it.govpay.tracciati.batch.repository.DominioAnagraficaRepository;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
@@ -51,16 +52,22 @@ class ProduzioneEsitoServiceTest {
 	private final ObjectMapper objectMapper = JsonMapper.builder()
 			.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false).build();
 	private final ProduzioneEsitoService service = new ProduzioneEsitoService(
-			this.operazioneRepository, this.objectMapper, new TrasformazioneCsvService());
+			this.operazioneRepository, this.objectMapper, new TrasformazioneCsvService(mock(DominioAnagraficaRepository.class)),
+			mock(VariabiliEsitoCsv.class));
 
 	private Operazione op(long linea, TipoOperazione tipo, StatoOperazione stato, String cod) {
 		return Operazione.builder()
 				.lineaElaborazione(linea).tipoOperazione(tipo).stato(stato)
-				.codVersamentoEnte(cod).dettaglioEsito("dett-" + linea).iuv("IUV" + linea)
+				.codVersamentoEnte(cod).dettaglioEsito(descrizione(linea).substring(0, 255)).iuv("IUV" + linea)
 				.datiRisposta(("{\"idPendenza\":\"" + cod + "\",\"stato\":\"" + (stato == StatoOperazione.ESEGUITO_OK
-						? "ESEGUITO" : "SCARTATO") + "\",\"numero\":" + linea + ",\"dati\":{\"importo\":12345678.90}}")
+						? "ESEGUITO" : "SCARTATO") + "\",\"descrizioneEsito\":\"" + descrizione(linea) + "\",\"numero\":" + linea + ",\"dati\":{\"importo\":12345678.90}}")
 						.getBytes(StandardCharsets.UTF_8))
 				.build();
+	}
+
+	/** Descrizione piu' lunga della colonna {@code operazioni.dettaglio_esito}. */
+	private static String descrizione(long linea) {
+		return "dett-" + linea + "-" + "x".repeat(300) + "-fine";
 	}
 
 	@Test
@@ -102,6 +109,7 @@ class ProduzioneEsitoServiceTest {
 		String esito = new String(tracciato.getRawEsito(), StandardCharsets.UTF_8);
 		assertEquals("esito_tracciato.csv", tracciato.getFileNameEsito());
 		assertTrue(esito.startsWith("TIPO;ESITO;DETTAGLIO\n"), "deve iniziare con l'intestazione");
-		assertTrue(esito.contains("ADD;ESEGUITO_OK;dett-1"), "deve contenere la riga trasformata dell'operazione");
+		assertTrue(esito.contains("ADD;ESEGUITO_OK;" + descrizione(1)),
+				"deve contenere la riga trasformata dell'operazione, con la descrizione intera");
 	}
 }

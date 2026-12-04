@@ -59,6 +59,11 @@ import it.govpay.tracciati.batch.stampe.ZipStampeBuilder;
 import it.govpay.tracciati.batch.stampe.ZipStampeStore;
 import it.govpay.tracciati.batch.step.caricamento.EsecuzioneCaricamento;
 import it.govpay.tracciati.batch.step.caricamento.JsonTracciatoItemReader;
+import it.govpay.tracciati.batch.dto.EsitoCsvTemplate;
+import it.govpay.tracciati.batch.dto.TemplateCsv;
+import it.govpay.tracciati.batch.service.RisoluzioneTemplateCsv;
+import it.govpay.tracciati.batch.service.TrasformazioneCsvService;
+import it.govpay.tracciati.batch.step.caricamento.CsvTracciatoItemReader;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -121,10 +126,16 @@ public class BatchJobConfiguration {
 
 	@Bean
 	public Step caricamentoPendenzeStep(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			EsecuzioneCaricamento esecuzioneCaricamento, SimpleAsyncTaskExecutor caricamentoTaskExecutor) {
+			EsecuzioneCaricamento esecuzioneCaricamento, SimpleAsyncTaskExecutor caricamentoTaskExecutor,
+			RisoluzioneTemplateCsv risoluzioneTemplateCsv, TrasformazioneCsvService trasformazioneCsvService) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
-				eseguiCaricamento(context, objectMapper, esecuzioneCaricamento, caricamentoTaskExecutor);
+				List<RigaTracciato> righe = context.getTracciato().getFormato() == FormatoTracciato.CSV
+						? righeCsv(context, new CsvTracciatoItemReader(objectMapper, trasformazioneCsvService),
+								risoluzioneTemplateCsv)
+						: righeJson(context, new JsonTracciatoItemReader(objectMapper));
+				esecuzioneCaricamento.esegui(context.getTracciato(), context.getBeanDati(), righe,
+						caricamentoTaskExecutor);
 			}
 			return RepeatStatus.FINISHED;
 		};
@@ -132,44 +143,51 @@ public class BatchJobConfiguration {
 				.tasklet(tasklet, this.transactionManager).build();
 	}
 
-	/** Legge le righe del tracciato e le esegue. */
-	private void eseguiCaricamento(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			EsecuzioneCaricamento esecuzioneCaricamento, SimpleAsyncTaskExecutor executor) {
-		Tracciato tracciato = context.getTracciato();
-		TracciatoPendenza beanDati = context.getBeanDati();
-		if (tracciato.getFormato() == FormatoTracciato.CSV) {
-			// TODO(anagrafica): risoluzione del template CSV di richiesta dal tipo versamento/dominio (seam)
-			throw new UnsupportedOperationException(
-					"Risoluzione del template CSV di richiesta non ancora implementata (dipende dall'anagrafica dominio/tipo versamento)");
-		}
-
-		JsonTracciatoItemReader reader = new JsonTracciatoItemReader(objectMapper);
-		reader.bind(tracciato, beanDati);
+	private static List<RigaTracciato> righeJson(ElaborazioneTracciatoContext context, JsonTracciatoItemReader reader) {
+		reader.bind(context.getTracciato(), context.getBeanDati());
 		List<RigaTracciato> righe = new ArrayList<>();
 		RigaTracciato riga;
 		while ((riga = reader.read()) != null) {
 			righe.add(riga);
 		}
+		return righe;
+	}
 
-		esecuzioneCaricamento.esegui(tracciato, beanDati, righe, executor);
+	private static List<RigaTracciato> righeCsv(ElaborazioneTracciatoContext context, CsvTracciatoItemReader reader,
+			RisoluzioneTemplateCsv risoluzioneTemplateCsv) {
+		reader.bind(context.getTracciato(), context.getBeanDati(),
+				risoluzioneTemplateCsv.risolvi(context.getTracciato()).richiesta());
+		List<RigaTracciato> righe = new ArrayList<>();
+		RigaTracciato riga;
+		while ((riga = reader.read()) != null) {
+			righe.add(riga);
+		}
+		return righe;
 	}
 
 	// ── Step 2: produzione esito ────────────────────────────────────────────
 
 	@Bean
 	public Step produzioneEsitoStep(ElaborazioneTracciatoContext context, ProduzioneEsitoService produzioneEsitoService,
-			TracciatoRepository tracciatoRepository) {
+			TracciatoRepository tracciatoRepository, RisoluzioneTemplateCsv risoluzioneTemplateCsv) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
 				Tracciato tracciato = context.getTracciato();
-				// TODO(anagrafica): per i tracciati CSV passare il template di risposta risolto
-				produzioneEsitoService.produciEsito(tracciato, null);
+				produzioneEsitoService.produciEsito(tracciato, templateRisposta(tracciato, risoluzioneTemplateCsv));
 				tracciatoRepository.save(tracciato);
 			}
 			return RepeatStatus.FINISHED;
 		};
 		return new StepBuilder("produzioneEsitoStep", this.jobRepository)
 				.tasklet(tasklet, this.transactionManager).build();
+	}
+
+	private static EsitoCsvTemplate templateRisposta(Tracciato tracciato, RisoluzioneTemplateCsv risoluzione) {
+		if (tracciato.getFormato() != FormatoTracciato.CSV) {
+			return null;
+		}
+		TemplateCsv template = risoluzione.risolvi(tracciato);
+		return new EsitoCsvTemplate(template.intestazione(), template.risposta());
 	}
 
 	// ── Step 3: chiusura caricamento (stato dettaglio + IN_STAMPA/COMPLETATO) ─

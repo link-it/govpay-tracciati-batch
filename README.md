@@ -20,7 +20,7 @@ I tracciati sono caricati in GovPay dall'API Backoffice (`POST /pendenze/traccia
 
 Il job si avvia da uno scheduler interno (modalità di default), una sola volta con il profilo `cron`, oppure a richiesta con l'API REST descritta in [Avvio manuale via REST](#avvio-manuale-via-rest). Le esecuzioni sono coordinate tra più nodi tramite i metadati Spring Batch sul database.
 
-> **Stato dello sviluppo.** I tracciati JSON sono caricati e annullati tramite `govpay-pendenze-api`. I tracciati in formato CSV non sono ancora supportati (l'esecuzione fallisce e il tracciato viene scartato). Il batch non va quindi ancora attivato al posto dell'elaborazione del monolite.
+> **Stato dello sviluppo.** I tracciati JSON e CSV sono caricati e annullati tramite `govpay-pendenze-api`. La stampa degli avvisi non è ancora allineata al nuovo modello delle pendenze. Il batch non va quindi ancora attivato al posto dell'elaborazione del monolite.
 
 Storico delle modifiche nel [ChangeLog](ChangeLog).
 
@@ -28,7 +28,7 @@ Storico delle modifiche nel [ChangeLog](ChangeLog).
 
 | Componente | Quando serve | Obbligatorio | Ruolo |
 |------------|--------------|--------------|-------|
-| Database di GovPay | runtime | sì | Legge `tracciati`, `operazioni`, `versamenti`, `documenti`, `opzioni_pagamento`, `pd_debitori`, `domini` (dati dell'ente e logo), `applicazioni`, `operatori`, `utenze`, `connettori` e `configurazione`; scrive `tracciati` (`stato`, `descrizione_stato`, `data_completamento`, `bean_dati`, `raw_esito`, `file_name_esito`, `zip_stampe`), `operazioni` (una riga per linea del tracciato) e `stampe` (PDF degli avvisi). Le tabelle sono create dagli script di installazione di GovPay, il batch non crea lo schema |
+| Database di GovPay | runtime | sì | Legge `tracciati`, `operazioni`, `versamenti`, `documenti`, `opzioni_pagamento`, `pd_debitori`, `debitori`, `tipi_versamento`, `tipi_vers_domini`, `domini` (dati dell'ente e logo), `iban_accredito`, `applicazioni`, `operatori`, `utenze`, `connettori` e `configurazione`; scrive `tracciati` (`stato`, `descrizione_stato`, `data_completamento`, `bean_dati`, `raw_esito`, `file_name_esito`, `zip_stampe`), `operazioni` (una riga per linea del tracciato) e `stampe` (PDF degli avvisi). Le tabelle sono create dagli script di installazione di GovPay, il batch non crea lo schema |
 | govpay-pendenze-api | runtime | sì | Esegue le scritture delle pendenze: il batch chiama le API v2 (`PUT` e `PATCH /pendenze/{idA2A}/{idPendenza}`) con la propria utenza, per conto dell'applicazione `idA2A` di ogni riga. Vedi [Caricamento delle pendenze](#caricamento-delle-pendenze) |
 | Tabelle Spring Batch | runtime | sì | Metadati delle esecuzioni (`batch_job_*`, `batch_step_*`), usati anche per evitare esecuzioni concorrenti tra nodi. Lo schema è nel pacchetto `sql.zip` (vedi [Compilazione](#compilazione)) e l'immagine Docker può crearlo all'avvio |
 | [govpay-bom](https://github.com/link-it/govpay-bom) | build | sì | Parent Maven: versioni delle dipendenze e dei plugin, profilo `dist` |
@@ -94,7 +94,7 @@ Le proprietà si impostano in `application.properties`, da riga di comando (`-D<
 
 In govpay-pendenze-api l'utenza del batch va elencata in `govpay.pendenze.delega.utenze`; senza, ogni riga di un'altra applicazione è rifiutata. Per ogni applicazione usata nei tracciati valgono le regole di pendenze-api: ACL di scrittura su "API Pendenze", autorizzazione sul dominio (e unità operativa) per gli inserimenti, sul dominio e sul tipo pendenza per gli annullamenti, sul tipo pendenza per gli inserimenti se l'applicazione non è `trusted`. L'operatore che ha caricato il tracciato è indicato nell'header `GOVPAY-ON-BEHALF-OF`.
 
-Prima vengono eseguiti tutti gli inserimenti, poi gli annullamenti. Le righe della stessa pendenza o dello stesso documento sono eseguite nell'ordine del file; le altre in parallelo. Il documento di una riga è quello indicato nel file e, per una pendenza già presente, quello della sua posizione debitoria. Le righe di inserimento sono inviate con i campi e i valori del file, con il dominio del tracciato e senza `idA2A`, `idPendenza`, `nome` e `dataCaricamento`. I campi facoltativi nel tracciato e richiesti da pendenze-api sono valorizzati dal batch:
+Nei tracciati JSON vengono eseguiti prima tutti gli inserimenti, poi gli annullamenti; nei tracciati CSV inserimenti e annullamenti sono eseguiti insieme (vedi [Tracciati CSV](#tracciati-csv)). Le righe della stessa pendenza o dello stesso documento sono eseguite nell'ordine del file; le altre in parallelo. Il documento di una riga è quello indicato nel file e, per una pendenza già presente, quello della sua posizione debitoria. Le righe di inserimento sono inviate con i campi e i valori del file, con il dominio del tracciato e senza `idA2A`, `idPendenza`, `nome` e `dataCaricamento`. I campi facoltativi nel tracciato e richiesti da pendenze-api sono valorizzati dal batch:
 
 - `idTipoPendenza` assente, in base alla prima voce: `BOLLOT` per un bollo telematico, altrimenti `codEntrata`, altrimenti il tipo delle pendenze libere. Se il tipo così ricavato non è censito si usa quello dei tipi non censiti; un tipo indicato nel file è inviato com'è. I tipi non sono censiti automaticamente;
 - `importo` assente: la somma degli importi delle voci, se ogni voce ne ha uno;
@@ -116,6 +116,37 @@ Ogni riga è eseguita con una sola chiamata, senza nuovi tentativi: qualsiasi fa
 
 Prima della chiamata la riga è registrata come «Esito non noto». Se il batch si interrompe, alla ripartenza elabora solo le righe mai registrate. Se pendenze-api non è disponibile il tracciato si completa con tutte le righe negative: per ripeterle va caricato di nuovo.
 
+### Tracciati CSV
+
+La prima riga del file è l'intestazione. Ogni riga successiva è trasformata da un template FreeMarker, numerata da 1, e poi trattata come una riga di un tracciato JSON.
+
+I template (tipo di trasformazione, intestazione dell'esito, richiesta e risposta) sono scelti così:
+
+- se il tracciato indica il tipo pendenza, quelli del tipo pendenza per il dominio (`tipi_vers_domini`); ogni campo mancante vale quello del tipo pendenza (`tipi_versamento`). Sono usati solo se ci sono tutti e quattro;
+- altrimenti quelli della configurazione `tracciato_csv`.
+
+Se il dominio o il tipo pendenza non esistono, o non c'è un insieme completo di template, il tracciato è scartato.
+
+Il template di richiesta produce il JSON della riga. È un inserimento, o un annullamento se il template imposta `context.tipoOperazione` a `DEL`; dell'annullamento sono usati `idA2A` e `idPendenza`, e il motivo è «Pendenza annullata in data *aaaa-mm-gg* tramite caricamento massivo.». Sono scartate, senza chiamare pendenze-api:
+
+- le righe vuote;
+- le righe che il template non trasforma (esito con categoria `RICHIESTA`, codice `TRASFORMAZIONE`);
+- i risultati che non sono un oggetto JSON, o con un `tipoOperazione` diverso da `ADD` e `DEL`;
+- gli inserimenti di una pendenza già inserita da una riga precedente del file;
+- gli inserimenti con un `idDominio` diverso da quello del tracciato (senza `idDominio` vale quello del tracciato).
+
+Con `class["..."]` i template possono usare solo queste classi, con i nomi del monolite:
+
+| Nome nel template | Contenuto |
+|---|---|
+| `it.govpay.core.utils.CSVUtils` | Lettura della riga e composizione di valori JSON e CSV |
+| `it.govpay.core.utils.SimpleDateFormatUtils` | Interpretazione della data di avvisatura |
+| `org.apache.commons.csv.CSVFormat` | Formato CSV |
+
+I template personalizzati che usano altre classi, `?new` o `jsonPath` non sono supportati.
+
+La data di avvisatura indicata nel tracciato non viene applicata: pendenze-api v2 non la registra.
+
 ### Esito del tracciato
 
 Per ogni riga il batch registra in `operazioni.dati_risposta` l'esito, riportato nel file di esito JSON `{idTracciato, inserimenti, annullamenti}`:
@@ -136,6 +167,8 @@ Uno scarto senza codice di esito ha in `dati`:
 | Risposta 403 | `AUTORIZZAZIONE` | `403000` |
 | Risposta 400, 404, 409 o 422; riga non valida; annullamento di una pendenza di un altro dominio | `RICHIESTA` | `400000` |
 | Ogni altro caso | `INTERNO` | `500000` |
+
+L'esito di un tracciato CSV è composto dall'intestazione dell'esito e, per ogni riga, dal risultato del template di risposta, che riceve `headerRisposta`, `esitoOperazione` (stato dell'operazione), `descrizioneEsitoOperazione`, `tipoOperazione`, `idDominio`, `dominio`, `idTipoVersamento` e, se disponibili, `applicazione`, `versamento` (letto dal database, con il debitore della pendenza) e `documento`. Se il template fallisce su una riga, al suo posto è scritto un messaggio con identificativi ed esito della pendenza.
 
 ### Stampa degli avvisi
 
@@ -443,7 +476,7 @@ Il job `elaborazioneTracciatiPendenzeJob` ha cinque step, ciascuno con una guard
 
 | Step | Quando | Cosa fa |
 |------|--------|---------|
-| `caricamentoPendenzeStep` | stato `ELABORAZIONE` | Legge le righe da `raw_richiesta` (JSON: inserimenti e annullamenti), esegue tramite govpay-pendenze-api quelle senza esito in lotti paralleli di circa `caricamento-chunk-size` righe, registra una riga in `operazioni` per linea e ricalcola i contatori del `bean_dati` (vedi [Caricamento delle pendenze](#caricamento-delle-pendenze)) |
+| `caricamentoPendenzeStep` | stato `ELABORAZIONE` | Legge le righe da `raw_richiesta` (JSON: inserimenti e annullamenti; CSV: una per linea, trasformata con il template), esegue tramite govpay-pendenze-api quelle senza esito in lotti paralleli di circa `caricamento-chunk-size` righe, registra una riga in `operazioni` per linea e ricalcola i contatori del `bean_dati` (vedi [Caricamento delle pendenze](#caricamento-delle-pendenze)) |
 | `produzioneEsitoStep` | stato `ELABORAZIONE`, caricamento concluso | Produce l'esito dalle `operazioni` e lo salva in `raw_esito`, con nome `esito_<file della richiesta>` |
 | `completaCaricamentoStep` | stato `ELABORAZIONE`, caricamento concluso | Imposta `CARICAMENTO_OK` o `CARICAMENTO_KO` nel `bean_dati`; il tracciato passa a `IN_STAMPA` se è richiesta la stampa degli avvisi, altrimenti a `COMPLETATO` |
 | `stampaAvvisiStep` | stato `IN_STAMPA` e stampa richiesta | Chiede a govpay-stampe-api il PDF di ogni pendenza caricata con numero avviso, in lotti paralleli di `stampe-chunk-size`; salva ogni PDF in `stampe` e scrive lo ZIP di tutti gli avvisi in `tracciati.zip_stampe` in streaming. Una stampa fallita è contata come KO e non interrompe lo step |

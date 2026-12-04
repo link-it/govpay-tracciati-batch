@@ -32,4 +32,9 @@ public interface DominioAnagraficaRepository extends JpaRepository<DominioEntity
 
 	@Query("SELECT e.id FROM DominioEntity e WHERE e.codDominio = :codDominio")
 	Optional<Long> findId(@Param("codDominio") String codDominio);
+
+	/** Codice del dominio titolare di un iban di accredito. */
+	@Query(value = "SELECT d.cod_dominio FROM iban_accredito i JOIN domini d ON d.id = i.id_dominio "
+			+ "WHERE i.cod_iban = :iban", nativeQuery = true)
+	Optional<String> findCodDominioByIban(@Param("iban") String iban);
 }

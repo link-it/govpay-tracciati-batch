@@ -125,7 +125,7 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
   - **JSON**: parsing di `TracciatoPendenzePost` (inserimenti + annullamenti).
 - Output uniforme verso lo stesso `ItemProcessor`/`ItemWriter`.
 - **XML**: non supportato (errore, come oggi).
-- **Annullamenti (DEL)**: gestiti nel percorso JSON (il CSV supporta solo inserimenti), come oggi.
+- **Annullamenti (DEL)**: nel JSON sono nell'elenco `annullamenti`; nel CSV è il template di richiesta a indicarli (`context.tipoOperazione`), come oggi.
 
 ### 2.6 Stampa via microservizio `govpay-stampe-api` *(D9 + D10)*
 

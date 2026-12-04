@@ -78,7 +78,8 @@ class CompletamentoPendenzaTest {
 			"{'voci':[{'importo':0.10},{'importo':0.20}]}|0.30",
 			"{'voci':[{'importo':12345678.90},{'importo':0.01}]}|12345678.91",
 			"{'importo':null,'voci':[{'importo':5}]}|5",
-			"{'importo':9.99,'voci':[{'importo':5}]}|9.99" })
+			"{'importo':9.99,'voci':[{'importo':5}]}|9.99",
+			"{'importo':null,'voci':[{'importo':'10.50'},{'importo':2}]}|12.50" })
 	void importo(String riga, BigDecimal atteso) {
 		assertEquals(0, atteso.compareTo(completa(riga).path("importo").decimalValue()));
 	}

@@ -181,7 +181,22 @@ class CaricamentoPendenzeIntegrationTest {
 		this.jdbc.execute("SET REFERENTIAL_INTEGRITY FALSE");
 		// tabelle e colonna del modello delle posizioni debitorie non mappate dalle entity del batch
 		this.jdbc.execute("ALTER TABLE versamenti ADD COLUMN IF NOT EXISTS id_opzione_pagamento BIGINT");
-		this.jdbc.execute("CREATE TABLE IF NOT EXISTS pd_debitori (id BIGINT PRIMARY KEY, id_documento BIGINT)");
+		this.jdbc.execute("CREATE TABLE IF NOT EXISTS pd_debitori "
+				+ "(id BIGINT PRIMARY KEY, id_documento BIGINT, id_debitore BIGINT)");
+		this.jdbc.execute("CREATE TABLE IF NOT EXISTS debitori (id BIGINT PRIMARY KEY, tipo VARCHAR(1), "
+				+ "identificativo VARCHAR(35), anagrafica VARCHAR(70), indirizzo VARCHAR(70), civico VARCHAR(16), "
+				+ "cap VARCHAR(16), localita VARCHAR(35), provincia VARCHAR(35), nazione VARCHAR(2), "
+				+ "email VARCHAR(256), cellulare VARCHAR(35))");
+		this.jdbc.execute("DELETE FROM debitori");
+		this.jdbc.execute("DELETE FROM tipi_versamento");
+		for (String colonna : List.of("trac_csv_header_risposta", "trac_csv_template_richiesta",
+				"trac_csv_template_risposta")) {
+			this.jdbc.execute("ALTER TABLE tipi_versamento ALTER COLUMN " + colonna + " SET DATA TYPE CLOB");
+			this.jdbc.execute("ALTER TABLE tipi_vers_domini ALTER COLUMN " + colonna + " SET DATA TYPE CLOB");
+		}
+		this.jdbc.execute("DELETE FROM tipi_vers_domini");
+		this.jdbc.execute("ALTER TABLE configurazione ALTER COLUMN valore SET DATA TYPE CLOB");
+		this.jdbc.execute("DELETE FROM configurazione");
 		this.jdbc.execute("CREATE TABLE IF NOT EXISTS opzioni_pagamento (id BIGINT PRIMARY KEY, id_pd_debitore BIGINT)");
 		this.jdbc.execute("DELETE FROM opzioni_pagamento");
 		this.jdbc.execute("DELETE FROM pd_debitori");
@@ -318,8 +333,142 @@ class CaricamentoPendenzeIntegrationTest {
 	}
 
 	@Test
+	void csvConITemplateStandardDellaConfigurazione() throws Exception {
+		configuraTracciatoCsv();
+		debitoreEDocumento("NUOVA", "DOC1");
+		pendenzaEsistente("DA-ANNULLARE", 3L, "NON_ESEGUITO");
+		debitoreEDocumento("DA-ANNULLARE", "0123456789abcdef0123456789abcdef");
+		comportamento = c -> {
+			if (c.path().endsWith("/RIFIUTATA")) {
+				return new Risposta(403, "{\"status\":403,\"detail\":\"dominio non autorizzato\"}");
+			}
+			return c.metodo().equals("PUT")
+					? new Risposta(201, "{\"numeroAvviso\":\"301000000000000001\",\"numeroDocumento\":\"DOC1\"}")
+					: new Risposta(200, "");
+		};
+		Tracciato tracciato = tracciatoCsv("intestazione\n" + rigaStandard("NUOVA", "10.50") + "\n"
+				+ rigaStandard("RIFIUTATA", "1.00") + "\n" + rigaStandard("DA-ANNULLARE", "0") + "\n");
+
+		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
+
+		assertEquals(List.of("PUT /v2/pendenze/APP/NUOVA", "PUT /v2/pendenze/APP/RIFIUTATA",
+				"PATCH /v2/pendenze/APP/DA-ANNULLARE"),
+				CHIAMATE.stream().map(c -> c.metodo() + " " + c.path()).sorted(java.util.Comparator
+						.comparing((String s) -> s.contains("DA-ANNULLARE")).thenComparing(s -> s)).toList());
+		JsonNode corpo = this.objectMapper.readTree(chiamata("/v2/pendenze/APP/NUOVA").corpo());
+		assertEquals(DOMINIO, corpo.path("idDominio").asString());
+		assertEquals("10.50", corpo.path("importo").asString());
+		assertEquals("RSSMRA80A01H501U", corpo.path("soggettoPagatore").path("identificativo").asString());
+		assertEquals("IT60X0542811101000000123456", corpo.path("voci").get(0).path("ibanAccredito").asString());
+		assertEquals(List.of(TipoOperazione.ADD, TipoOperazione.ADD, TipoOperazione.DEL),
+				operazioni(tracciato).stream().map(Operazione::getTipoOperazione).toList());
+
+		String[] esito = new String(ricarica(tracciato).getRawEsito(), StandardCharsets.UTF_8).split("\r?\n");
+		List<String> righe = java.util.Arrays.stream(esito).filter(r -> !r.isBlank()).toList();
+		assertEquals("intestazione risposta", righe.get(0));
+		assertEquals("APP,NUOVA," + DOMINIO + ",DIRITTI,301000000000000001," + DOMINIO + "_DOC_DOC1.pdf,F,"
+				+ "RSSMRA80A01H501U,Mario Rossi,Via Roma,1,00100,Roma,RM,IT,m@example.org,333,", righe.get(1));
+		assertEquals("\"\",,,,,,,,,,,,,,,,,dominio non autorizzato", righe.get(2));
+		// una pendenza senza documento non ha il documento nel nome del PDF
+		assertEquals("APP,DA-ANNULLARE," + DOMINIO + ",DIRITTI,3" + 3 + "," + DOMINIO + "_33.pdf,F,"
+				+ "RSSMRA80A01H501U,Mario Rossi,Via Roma,1,00100,Roma,RM,IT,m@example.org,333,"
+				+ "Versamento [CodApplicazione:APP Id:DA-ANNULLARE] eliminato con successo", righe.get(3));
+		TracciatoPendenza beanDati = beanDati(tracciato);
+		assertEquals(3, beanDati.getNumAddTotali());
+		assertEquals(1, beanDati.getNumAddOk());
+		assertEquals(1, beanDati.getNumAddKo());
+		assertEquals(1, beanDati.getNumDelOk());
+		assertEquals(StatoElaborazione.COMPLETATO, ricarica(tracciato).getStato());
+	}
+
+	@Test
+	void csvConITemplateDelTipoPendenza() throws Exception {
+		this.jdbc.update("INSERT INTO tipi_versamento (id, cod_tipo_versamento, descrizione, abilitato, "
+				+ "trac_csv_tipo, trac_csv_header_risposta, trac_csv_template_richiesta, trac_csv_template_risposta) "
+				+ "VALUES (1, 'DIRITTI', 'd', true, 'freemarker', 'del tipo', ?, ?)",
+				base64("{\"idA2A\":\"APP\",\"idPendenza\":\"${lineaCsvRichiesta}\",\"causale\":\"${idTipoVersamento}\"}"),
+				base64("${esitoOperazione};${descrizioneEsitoOperazione!}\n"));
+		this.jdbc.update("INSERT INTO tipi_vers_domini (id, id_tipo_versamento, id_dominio, trac_csv_header_risposta) "
+				+ "VALUES (1, 1, 3, 'del dominio')");
+		Tracciato tracciato = tracciatoCsv("intestazione\nP1\n");
+		tracciato.setCodTipoVersamento("DIRITTI");
+		this.tracciatoRepository.save(tracciato);
+
+		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
+
+		assertEquals("DIRITTI", this.objectMapper.readTree(chiamata("/v2/pendenze/APP/P1").corpo())
+				.path("causale").asString());
+		assertEquals("del dominio\nESEGUITO_OK;\n",
+				new String(ricarica(tracciato).getRawEsito(), StandardCharsets.UTF_8));
+	}
+
+	private void configuraTracciatoCsv() throws IOException {
+		var valore = this.objectMapper.createObjectNode()
+				.put("tipo", "freemarker")
+				.put("intestazione", "intestazione risposta")
+				.put("richiesta", base64(risorsa("csv/csv-standard-request.ftl")))
+				.put("risposta", base64(risorsa("csv/csv-standard-response.ftl")));
+		this.jdbc.update("INSERT INTO configurazione (id, nome, valore) VALUES (1, 'tracciato_csv', ?)",
+				this.objectMapper.writeValueAsString(valore));
+		this.jdbc.update("INSERT INTO tipi_versamento (id, cod_tipo_versamento, descrizione, abilitato) "
+				+ "VALUES (1, 'DIRITTI', 'd', true)");
+	}
+
+	private static String risorsa(String nome) throws IOException {
+		try (var in = CaricamentoPendenzeIntegrationTest.class.getClassLoader().getResourceAsStream(nome)) {
+			return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+		}
+	}
+
+	private static String base64(String testo) {
+		return Base64.getEncoder().encodeToString(testo.getBytes(StandardCharsets.UTF_8));
+	}
+
+	private static String rigaStandard(String idPendenza, String importo) {
+		String[] colonne = new String[87];
+		java.util.Arrays.fill(colonne, "");
+		String[] testa = { "APP", idPendenza, DOMINIO, "", "DIRITTI", "", "causale" };
+		System.arraycopy(testa, 0, colonne, 0, testa.length);
+		colonne[12] = importo;
+		colonne[14] = "2027-12-31";
+		colonne[16] = "F";
+		colonne[17] = "RSSMRA80A01H501U";
+		colonne[18] = "Mario Rossi";
+		colonne[27] = "1";
+		colonne[28] = importo;
+		colonne[29] = "voce";
+		colonne[30] = "IT60X0542811101000000123456";
+		colonne[32] = "ALTRO";
+		colonne[33] = "1";
+		return String.join(",", colonne);
+	}
+
+	/** Collega la pendenza (creata se assente) a debitore e documento del modello delle posizioni. */
+	private void debitoreEDocumento(String idPendenza, String codDocumento) {
+		if (this.versamentoRepository.findByIdApplicazioneAndCodVersamentoEnte(7L, idPendenza).isEmpty()) {
+			pendenzaEsistente(idPendenza, 3L, "NON_ESEGUITO");
+		}
+		Long id = this.versamentoRepository.findByIdApplicazioneAndCodVersamentoEnte(7L, idPendenza).get().getId();
+		this.jdbc.update("UPDATE versamenti SET id_opzione_pagamento = ?, id_tipo_versamento = 1, "
+				+ "numero_avviso = CASE WHEN cod_versamento_ente = 'NUOVA' THEN '301000000000000001' ELSE '33' END "
+				+ "WHERE id = ?", id, id);
+		this.jdbc.update("INSERT INTO documenti (id, cod_documento, descrizione, id_applicazione, id_dominio) "
+				+ "VALUES (?, ?, 'd', 7, 3)", id, codDocumento);
+		this.jdbc.update("INSERT INTO debitori VALUES (?, 'F', 'RSSMRA80A01H501U', 'Mario Rossi', 'Via Roma', '1', "
+				+ "'00100', 'Roma', 'RM', 'IT', 'm@example.org', '333')", id);
+		this.jdbc.update("INSERT INTO pd_debitori (id, id_documento, id_debitore) VALUES (?, ?, ?)", id, id, id);
+		this.jdbc.update("INSERT INTO opzioni_pagamento (id, id_pd_debitore) VALUES (?, ?)", id, id);
+	}
+
+	private Tracciato tracciatoCsv(String csv) {
+		Tracciato tracciato = tracciato(csv);
+		tracciato.setFormato(FormatoTracciato.CSV);
+		tracciato.setFileNameRichiesta("tracciato.csv");
+		return this.tracciatoRepository.save(tracciato);
+	}
+
+	@Test
 	void tipoPendenzaRicavatoDallaVoceConRipiegoSeNonCensito() throws Exception {
-		this.jdbc.execute("DELETE FROM tipi_versamento");
 		this.jdbc.update("INSERT INTO tipi_versamento (id, cod_tipo_versamento, descrizione, abilitato) "
 				+ "VALUES (1, 'IMU', 'IMU', true)");
 		Tracciato tracciato = tracciato("{\"idTracciato\":\"T\",\"idDominio\":\"" + DOMINIO + "\",\"inserimenti\":["

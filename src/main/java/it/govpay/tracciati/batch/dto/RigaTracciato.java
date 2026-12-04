@@ -48,6 +48,9 @@ public class RigaTracciato {
 	/** Messaggio di errore di validazione, se la riga non è valida (null = valida). */
 	private String errore;
 
+	/** Codice di esito di una riga non valida; se assente vale quello generico. */
+	private String codiceScarto;
+
 	public boolean isValida() {
 		return this.errore == null;
 	}

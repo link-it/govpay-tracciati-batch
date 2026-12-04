@@ -86,13 +86,28 @@ public class CompletamentoPendenza {
 		}
 		BigDecimal somma = BigDecimal.ZERO;
 		for (JsonNode voce : voci) {
-			JsonNode importo = voce.path("importo");
-			if (!importo.isNumber()) {
+			BigDecimal importo = numero(voce.path("importo"));
+			if (importo == null) {
 				return;
 			}
-			somma = somma.add(importo.decimalValue());
+			somma = somma.add(importo);
 		}
 		pendenza.put("importo", somma);
+	}
+
+	/** Valore di un importo, numerico o testuale; null se non e' un numero. */
+	private static BigDecimal numero(JsonNode valore) {
+		if (valore.isNumber()) {
+			return valore.decimalValue();
+		}
+		if (!valore.isString()) {
+			return null;
+		}
+		try {
+			return new BigDecimal(valore.asString());
+		} catch (NumberFormatException e) {
+			return null;
+		}
 	}
 
 	private String tipoDellaVoce(JsonNode voce) {
