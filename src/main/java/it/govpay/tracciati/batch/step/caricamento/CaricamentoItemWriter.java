@@ -132,7 +132,6 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 		operazione.setCodVersamentoEnte(risolviCodVersamentoEnte(riga, esito));
 		operazione.setIdApplicazione(esito.getIdApplicazione());
 		operazione.setIdVersamento(esito.getIdVersamento());
-		operazione.setIdStampa(esito.getIdStampa());
 		operazione.setIuv(esito.getIuv());
 
 		this.operazioneRepository.save(operazione);

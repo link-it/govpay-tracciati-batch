@@ -19,44 +19,37 @@
  */
 package it.govpay.tracciati.batch.stampe;
 
-import java.time.LocalDateTime;
-
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import it.govpay.tracciati.batch.dto.RisultatoStampa;
 import it.govpay.tracciati.batch.entity.Documento;
-import it.govpay.tracciati.batch.entity.Stampa;
 import it.govpay.tracciati.batch.entity.Versamento;
 import it.govpay.tracciati.batch.repository.DocumentoRepository;
-import it.govpay.tracciati.batch.repository.StampaRepository;
 import it.govpay.tracciati.stampe.client.model.PaymentNotice;
 
 /**
- * Produce l'avviso PDF di una posizione debitoria tramite il microservizio stampe e ne persiste
- * il risultato nella tabella {@code stampe}. Ritorna un {@link RisultatoStampa} con le chiavi per la
- * deduplica nello ZIP. In caso di errore prosegue registrando l'esito KO (come il legacy).
+ * Produce l'avviso PDF di una posizione debitoria tramite il microservizio stampe. Ritorna un
+ * {@link RisultatoStampa} con il PDF e le chiavi per la deduplica nello ZIP: il singolo avviso non
+ * e' salvato. In caso di errore prosegue registrando l'esito KO.
  *
  */
 @Service
 public class StampaAvvisoService {
 
 	private static final Logger log = LoggerFactory.getLogger(StampaAvvisoService.class);
-	private static final String TIPO_STAMPA_AVVISO = "AVVISO";
 
 	private final PaymentNoticeMapper paymentNoticeMapper;
 	private final StampeClient stampeClient;
-	private final StampaRepository stampaRepository;
 	private final DocumentoRepository documentoRepository;
 	private final DatiAvvisoResolver datiAvvisoResolver;
 
 	public StampaAvvisoService(PaymentNoticeMapper paymentNoticeMapper, StampeClient stampeClient,
-			StampaRepository stampaRepository, DocumentoRepository documentoRepository,
+			DocumentoRepository documentoRepository,
 			DatiAvvisoResolver datiAvvisoResolver) {
 		this.paymentNoticeMapper = paymentNoticeMapper;
 		this.stampeClient = stampeClient;
-		this.stampaRepository = stampaRepository;
 		this.documentoRepository = documentoRepository;
 		this.datiAvvisoResolver = datiAvvisoResolver;
 	}
@@ -69,15 +62,6 @@ public class StampaAvvisoService {
 			DatiAvvisoCreditore dati = this.datiAvvisoResolver.risolvi(versamento);
 			PaymentNotice paymentNotice = this.paymentNoticeMapper.toPaymentNotice(versamento, dati);
 			byte[] pdf = this.stampeClient.creaAvvisoStandard(paymentNotice);
-
-			Stampa stampa = Stampa.builder()
-					.tipo(TIPO_STAMPA_AVVISO)
-					.idVersamento(versamento.getId())
-					.idDocumento(versamento.getIdDocumento())
-					.pdf(pdf)
-					.dataCreazione(LocalDateTime.now())
-					.build();
-			this.stampaRepository.save(stampa);
 
 			return RisultatoStampa.ok(pdf, chiaveDominio(versamento), versamento.getNumeroAvviso(), numeroDocumento(versamento));
 		} catch (Exception e) {

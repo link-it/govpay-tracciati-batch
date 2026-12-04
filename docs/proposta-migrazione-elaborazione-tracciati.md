@@ -51,7 +51,7 @@ Due percorsi (`_elaboraTracciatoCSV` / `_elaboraTracciatoJSON`) con struttura si
 - **`tracciati`**: `id`, `cod_dominio`, `cod_tipo_versamento`, `formato`, `tipo` (PENDENZA), `stato` (`STATO_ELABORAZIONE`: ELABORAZIONE/IN_STAMPA/COMPLETATO/SCARTATO), `descrizione_stato`, `data_caricamento`, `data_completamento`, `bean_dati` (TEXT/JSON), `raw_richiesta` (BYTEA), `raw_esito` (BYTEA), `zip_stampe` (**OID** su PostgreSQL), `id_operatore`.
 - **`bean_dati`** = JSON `TracciatoPendenza`: contatori `numAdd*`/`numDel*`/`numStampe*`, checkpoint `lineaElaborazioneAdd`/`lineaElaborazioneDel`, `stepElaborazione` (`StatoTracciatoType`: NUOVO/IN_CARICAMENTO/CARICAMENTO_OK/CARICAMENTO_KO/ANNULLATO), `stampaAvvisi`, `dataUltimoAggiornamento`.
 - **`operazioni`**: `id`, `id_tracciato`, `linea_elaborazione`, `tipo_operazione` (ADD/DEL/INC/N_V), `stato`, `dati_richiesta`/`dati_risposta` (BYTEA), `cod_versamento_ente`, `id_applicazione`, `cod_dominio`, `id_stampa`, `id_versamento`, `dettaglio_esito`.
-- **`stampe`**: `id`, `id_versamento`, `id_documento`, `tipo` (AVVISO), `pdf` (BLOB), `data_creazione`.
+- **`stampe`**: `id`, `id_versamento`, `id_documento`, `tipo` (AVVISO), `pdf` (BLOB), `data_creazione`. L'elaborazione dei tracciati non vi salva i PDF.
 - **Due livelli di stato**: `tracciati.stato` (macchina a stati del batch) + `beanDati.stepElaborazione` (avanzamento fine mostrato in UI/API).
 
 ### 1.5 Limiti dell'implementazione attuale (motivano la migrazione)
@@ -73,10 +73,10 @@ Due percorsi (`_elaboraTracciatoCSV` / `_elaboraTracciatoJSON`) con struttura si
 
 1. **Batch autonomo** Spring Boot con **Spring Batch** come motore (già in `pom.xml`), deployabile come immagine Docker indipendente (tooling in `docker/`). *(D1)*
 2. **Riscrittura** dell'orchestrazione con Spring Batch, **riusando/portando le utility critiche** collaudate (generazione IUV e numero avviso pagoPA, `TracciatiConverter`, `PendenzaPostValidator`, trasformazioni FreeMarker CSV). *(D3 + D3a)*
-3. **Tabelle GovPay condivise**: il batch legge/scrive sullo **stesso DB** e sulle tabelle esistenti `tracciati`/`operazioni`/`versamenti`/`stampe`; aggiorna `tracciati.stato` e `bean_dati` a ogni chunk così che la **console GovPay** continui a mostrare stato e progresso. *(D2 + D6 + D13)*
+3. **Tabelle GovPay condivise**: il batch legge/scrive sullo **stesso DB** e sulle tabelle esistenti `tracciati`/`operazioni`/`versamenti`; aggiorna `tracciati.stato` e `bean_dati` a ogni chunk così che la **console GovPay** continui a mostrare stato e progresso. *(D2 + D6 + D13)*
 4. **Stampe via HTTP** verso `govpay-stampe-api` (stateless), con **client generato da OpenAPI** (v1.1.0). *(D9 + D10)*
 5. **Un tracciato alla volta**, ma con **elaborazione interna parallela** (partizionamento degli step). *(D5)*
-6. **Persistenza PDF/ZIP invariata**: singole `stampe` (BLOB) + ZIP sul tracciato (BLOB/Large Object), come oggi. *(D4)*
+6. **Persistenza dello ZIP invariata**: gli avvisi sono salvati solo nello ZIP sul tracciato (BLOB/Large Object), come oggi; i singoli PDF non sono salvati. *(D4)*
 7. **Ambito**: solo tracciati di tipo **PENDENZA** (no notifica pagamenti). Formati **CSV/JSON**, **no XML**. *(D14 + D7)*
 
 ### 2.2 Architettura del Job
@@ -97,7 +97,7 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 [Step 3] stampaAvvisi              (condizionale su stampaAvvisi; PARTIZIONATO + chunk)
    │        ├─ Reader:    Versamenti del tracciato con numero avviso (paginato)
    │        ├─ Processor: mappa Versamento→PaymentNotice, chiama govpay-stampe-api → PDF
-   │        └─ Writer:    salva `stampe` (BLOB) + accoda al ZIP; aggiorna contatori stampe
+   │        └─ Writer:    accoda il PDF allo ZIP; aggiorna contatori stampe
    │
 [Step 4] finalizzazione            (stato COMPLETATO/SCARTATO, data_completamento, salva zip_stampe)
 ```
@@ -138,7 +138,7 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 
 ### 2.7 Persistenza dei PDF / esiti *(D4: invariata)*
 
-- Singole `stampe` salvate su DB (`pdf` BLOB) come oggi.
+- I singoli PDF non sono salvati: nella tabella `stampe` occuperebbero molto spazio, oltre allo ZIP che già li contiene.
 - ZIP complessivo degli avvisi salvato sul tracciato (`zip_stampe`: BLOB / Large Object PostgreSQL), mantenendo la gestione per tipo DB. *(→ si valuterà se centralizzare i 5 rami vendor in un'unica utility, senza cambiare storage.)*
 - Esito CSV/JSON in `raw_esito` (BYTEA), come oggi.
 
@@ -185,10 +185,10 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 | ID | Tema | Decisione |
 |----|------|-----------|
 | **D1** | Motore batch | **Spring Batch** (JobRepository sul DB GovPay, restart nativo). |
-| **D2** | Modello dati | **Tabelle GovPay condivise** (`tracciati`/`operazioni`/`versamenti`/`stampe`), stesso DB. |
+| **D2** | Modello dati | **Tabelle GovPay condivise** (`tracciati`/`operazioni`/`versamenti`), stesso DB. |
 | **D3** | Riuso logica caricamento | **Riscrittura** dell'orchestrazione nel batch. |
 | **D3a** | Profondità riscrittura | **Porting delle utility critiche** (IUV/numero avviso pagoPA, converter pendenza, validatori, FreeMarker); si riscrive l'orchestrazione, non gli algoritmi. |
-| **D4** | Storage PDF/ZIP | **Invariato**: tutto su DB (singole `stampe` BLOB + ZIP BLOB/OID). |
+| **D4** | Storage PDF/ZIP | **Invariato**: solo lo ZIP sul tracciato (BLOB/OID), nessun salvataggio dei singoli PDF. |
 | **D5** | Parallelismo | **Un tracciato alla volta**, con **elaborazione interna parallela** (partizionamento). Lock globale con lease. |
 | **D6** | Stato legacy | **`bean_dati` + `tracciati.stato` aggiornati a ogni chunk** (usati dalla console GovPay). |
 | **D7** | Formato XML | **Non supportato** (solo CSV/JSON). |

@@ -31,22 +31,19 @@ import static org.mockito.Mockito.when;
 import org.junit.jupiter.api.Test;
 
 import it.govpay.tracciati.batch.dto.RisultatoStampa;
-import it.govpay.tracciati.batch.entity.Stampa;
 import it.govpay.tracciati.batch.entity.Versamento;
 import it.govpay.tracciati.batch.repository.DocumentoRepository;
-import it.govpay.tracciati.batch.repository.StampaRepository;
 import it.govpay.tracciati.stampe.client.model.Creditor;
 import it.govpay.tracciati.stampe.client.model.PaymentNotice;
 
 class StampaAvvisoServiceTest {
 
 	private final StampeClient stampeClient = mock(StampeClient.class);
-	private final StampaRepository stampaRepository = mock(StampaRepository.class);
 	private final DocumentoRepository documentoRepository = mock(DocumentoRepository.class);
 	private final DatiAvvisoResolver datiAvvisoResolver = mock(DatiAvvisoResolver.class);
 
 	private final StampaAvvisoService service = new StampaAvvisoService(
-			new PaymentNoticeMapper(), this.stampeClient, this.stampaRepository, this.documentoRepository, this.datiAvvisoResolver);
+			new PaymentNoticeMapper(), this.stampeClient, this.documentoRepository, this.datiAvvisoResolver);
 
 	private Versamento versamentoConAvviso() {
 		return Versamento.builder().id(10L).idDominio(1L).codVersamentoEnte("P1")
@@ -55,7 +52,7 @@ class StampaAvvisoServiceTest {
 	}
 
 	@Test
-	void stampaOkSalvaStampaERitornaPdf() {
+	void stampaOkRitornaPdf() {
 		Versamento v = versamentoConAvviso();
 		when(this.datiAvvisoResolver.risolvi(v)).thenReturn(
 				new DatiAvvisoCreditore(new Creditor().fiscalCode("01234567890").businessName("Comune"), null, "qr", null, null, null, null));
@@ -65,7 +62,6 @@ class StampaAvvisoServiceTest {
 
 		assertTrue(esito.ok());
 		assertArrayEquals(new byte[]{9, 8, 7}, esito.pdf());
-		verify(this.stampaRepository, times(1)).save(any(Stampa.class));
 	}
 
 	@Test

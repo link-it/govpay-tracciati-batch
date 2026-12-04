@@ -33,7 +33,6 @@ public class EsitoCaricamento {
 	private String esito;
 	private String dettaglioEsito;
 	private Long idVersamento;
-	private Long idStampa;
 	private String iuv;
 	private String numeroAvviso;
 	private String codVersamentoEnte;
