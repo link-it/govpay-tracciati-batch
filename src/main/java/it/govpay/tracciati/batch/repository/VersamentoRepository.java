@@ -34,9 +34,6 @@ import it.govpay.tracciati.batch.entity.Versamento;
  */
 public interface VersamentoRepository extends JpaRepository<Versamento, Long> {
 
-	/** Posizione già presente per (applicazione, cod versamento ente): vincolo di unicità su DB. */
-	Optional<Versamento> findByIdApplicazioneAndCodVersamentoEnte(Long idApplicazione, String codVersamentoEnte);
-
 	/** Riferimenti della pendenza di un'applicazione, senza caricare l'intera riga. */
 	@Query("SELECT new it.govpay.tracciati.batch.repository.RiferimentoVersamento("
 			+ "v.id, v.idDominio, v.iuvVersamento) FROM Versamento v "

@@ -456,10 +456,10 @@ class CaricamentoPendenzeIntegrationTest {
 
 	/** Collega la pendenza (creata se assente) a debitore e documento del modello delle posizioni. */
 	private void debitoreEDocumento(String idPendenza, String codDocumento) {
-		if (this.versamentoRepository.findByIdApplicazioneAndCodVersamentoEnte(7L, idPendenza).isEmpty()) {
+		if (this.versamentoRepository.findRiferimento(7L, idPendenza).isEmpty()) {
 			pendenzaEsistente(idPendenza, 3L, "NON_ESEGUITO");
 		}
-		Long id = this.versamentoRepository.findByIdApplicazioneAndCodVersamentoEnte(7L, idPendenza).get().getId();
+		Long id = this.versamentoRepository.findRiferimento(7L, idPendenza).get().id();
 		this.jdbc.update("UPDATE versamenti SET id_opzione_pagamento = ?, id_tipo_versamento = 1, "
 				+ "numero_avviso = CASE WHEN cod_versamento_ente = 'NUOVA' THEN '301000000000000001' ELSE '33' END "
 				+ "WHERE id = ?", id, id);
@@ -595,11 +595,11 @@ class CaricamentoPendenzeIntegrationTest {
 	}
 
 	private void numero(String idPendenza, String numeroAvviso, int rata) {
-		Long id = this.versamentoRepository.findByIdApplicazioneAndCodVersamentoEnte(7L, idPendenza).get().getId();
+		Long id = this.versamentoRepository.findRiferimento(7L, idPendenza).get().id();
 		this.jdbc.update("UPDATE versamenti SET numero_avviso = ?, numero_rata = ? WHERE id = ?", numeroAvviso, rata,
 				id);
 		if (idPendenza.equals("RATA2")) {
-			Long prima = this.versamentoRepository.findByIdApplicazioneAndCodVersamentoEnte(7L, "RATA1").get().getId();
+			Long prima = this.versamentoRepository.findRiferimento(7L, "RATA1").get().id();
 			this.jdbc.update("UPDATE pd_debitori SET id_documento = ? WHERE id = ?", prima, id);
 		}
 	}

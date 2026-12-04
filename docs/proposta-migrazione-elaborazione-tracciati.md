@@ -72,7 +72,7 @@ Due percorsi (`_elaboraTracciatoCSV` / `_elaboraTracciatoJSON`) con struttura si
 ### 2.1 Principi (allineati alle decisioni)
 
 1. **Batch autonomo** Spring Boot con **Spring Batch** come motore (già in `pom.xml`), deployabile come immagine Docker indipendente (tooling in `docker/`). *(D1)*
-2. **Riscrittura** dell'orchestrazione con Spring Batch, **riusando/portando le utility critiche** collaudate (generazione IUV e numero avviso pagoPA, `TracciatiConverter`, `PendenzaPostValidator`, trasformazioni FreeMarker CSV). *(D3 + D3a)*
+2. **Riscrittura** dell'orchestrazione con Spring Batch. Le pendenze sono scritte tramite `govpay-pendenze-api`, che le valida, genera IUV e numero avviso e le salva; nel batch restano la lettura dei tracciati, le trasformazioni FreeMarker dei CSV e l'esito. *(D3 + D3a)*
 3. **Tabelle GovPay condivise**: il batch legge/scrive sullo **stesso DB** e sulle tabelle esistenti `tracciati`/`operazioni`/`versamenti`; aggiorna `tracciati.stato` e `bean_dati` a ogni chunk così che la **console GovPay** continui a mostrare stato e progresso. *(D2 + D6 + D13)*
 4. **Stampe via HTTP** con le API v3 di `govpay-pendenze-api`, che compone l'avviso e chiama `govpay-stampe-api`. *(D9 + D10)*
 5. **Un tracciato alla volta**, ma con **elaborazione interna parallela** (partizionamento degli step). *(D5)*
@@ -89,8 +89,8 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 [Step 1] caricamentoPendenze       (PARTIZIONATO + chunk)
    │        ├─ Partitioner: divide righe CSV / elementi JSON in griglie
    │        ├─ ItemReader:  legge righe CSV o inserimenti/annullamenti JSON (paginato, ripartibile)
-   │        ├─ ItemProcessor: valida + trasforma (CSV→JSON FreeMarker) → Versamento (utility portate)
-   │        └─ ItemWriter:  carica pendenza su `versamenti` + scrive `Operazione` (upsert per linea)
+   │        ├─ ItemProcessor: trasforma la riga (CSV→JSON FreeMarker) nella richiesta
+   │        └─ ItemWriter:  chiama govpay-pendenze-api (v2) + scrive `Operazione` (una per linea)
    │
 [Step 2] produzioneEsito           (genera raw_esito JSON o CSV via FreeMarker)
    │
@@ -121,8 +121,8 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 ### 2.5 Supporto CSV e JSON *(D7: no XML)*
 
 - Astrazione `TracciatoReader` con due implementazioni:
-  - **CSV**: split righe + trasformazione FreeMarker per tipo versamento/dominio (utility portata da `TracciatiUtils.trasformazioneInputCSV`);
-  - **JSON**: parsing di `TracciatoPendenzePost` (inserimenti + annullamenti).
+  - **CSV**: split righe + trasformazione FreeMarker per tipo versamento/dominio;
+  - **JSON**: elementi di `inserimenti` e `annullamenti`, inoltrati a pendenze-api come sono scritti.
 - Output uniforme verso lo stesso `ItemProcessor`/`ItemWriter`.
 - **XML**: non supportato (errore, come oggi).
 - **Annullamenti (DEL)**: nel JSON sono nell'elenco `annullamenti`; nel CSV è il template di richiesta a indicarli (`context.tipoOperazione`), come oggi.
@@ -161,10 +161,10 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 | `CaricamentoTracciatoThread` + pool | `Step` partizionato + chunk (ItemReader/Processor/Writer) |
 | `CreaStampeTracciatoThread` + pool | `Step` stampe a lotti paralleli + API v3 di `govpay-pendenze-api` |
 | `AvvisoPagamento.printAvviso*` (Jasper in-process) | Chiamata REST a `govpay-pendenze-api`, che usa `govpay-stampe-api` |
-| `OperazioneFactory.caricaVersamento`/`elaboraLineaCSV` | Orchestrazione riscritta + **utility portate** (IUV/avviso, converter, validator) |
+| `OperazioneFactory.caricaVersamento`/`elaboraLineaCSV` | Orchestrazione riscritta; la pendenza è scritta tramite `govpay-pendenze-api` |
 | Checkpoint `beanDati.lineaElaborazione*` | Restartability Spring Batch + upsert Operazione + **sync `bean_dati`** (per console) |
 | ZIP su BLOB/Large Object | Invariato (DB), con utility unica per i rami vendor |
-| Esito CSV/JSON via FreeMarker | Step `produzioneEsito` (utility FreeMarker portate) |
+| Esito CSV/JSON via FreeMarker | Step `produzioneEsito` |
 
 **Parametri di configurazione** da riportare nel nuovo batch (dettaglio ed esito property-per-property in **Appendice B**):
 
@@ -172,7 +172,7 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 |--------|-----------------------|------|
 | Parallelismo caricamento | `...numeroVersamentiPerThread` (100), `...thread.pool.caricamentoTracciati` (10) | chunk/grid size + `TaskExecutor` step caricamento |
 | Parallelismo stampe | `...numeroAvvisiDaStamparePerThread` (100), `...thread.pool.caricamentoTracciati.stampeAvvisiPagamento` (10) | concorrenza delle richieste di stampa (vedi **D15**) |
-| Gestione pendenze | `defaultCustomIuvGenerator.class`, `codTipoVersamentoPerPagamentiLiberi`, `codTipoVersamentoPerTipiPendenzeNonCensiti`, `censimentoAutomaticoTipiPendenza.enabled` | necessarie alle utility di caricamento portate |
+| Gestione pendenze | `codTipoVersamentoPerPagamentiLiberi`, `codTipoVersamentoPerTipiPendenzeNonCensiti` (`govpay.tracciati.tipo-pendenza.*`) | tipo assegnato alle righe che non lo indicano |
 | Client pendenze-api *(nuovo)* | URL v2 e v3, utenza, timeout (`govpay.tracciati.pendenze-api.*`) | nessun nuovo tentativo |
 | **Rimosse** | `it.govpay.batchOn`, `...caricamentoTracciati.enabled` (attivazione: il batch è attivo se deployato); `it.govpay.resource.path` (niente più customizzazione properties per dominio/tributo) | — |
 | **Da valutare** | `it.govpay.clusterId`, `it.govpay.timeoutBatch` (lock/lease) | potenzialmente superate dal `JobRepository` Spring Batch (R2) |
@@ -186,7 +186,7 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 | **D1** | Motore batch | **Spring Batch** (JobRepository sul DB GovPay, restart nativo). |
 | **D2** | Modello dati | **Tabelle GovPay condivise** (`tracciati`/`operazioni`/`versamenti`), stesso DB. |
 | **D3** | Riuso logica caricamento | **Riscrittura** dell'orchestrazione nel batch. |
-| **D3a** | Profondità riscrittura | **Porting delle utility critiche** (IUV/numero avviso pagoPA, converter pendenza, validatori, FreeMarker); si riscrive l'orchestrazione, non gli algoritmi. |
+| **D3a** | Profondità riscrittura | Validazione, IUV e numero avviso sono di `govpay-pendenze-api`: il batch non ne ha una propria implementazione. |
 | **D4** | Storage PDF/ZIP | **Invariato**: solo lo ZIP sul tracciato (BLOB/OID), nessun salvataggio dei singoli PDF. |
 | **D5** | Parallelismo | **Un tracciato alla volta**, con **elaborazione interna parallela** (partizionamento). Lock globale con lease. |
 | **D6** | Stato legacy | **`bean_dati` + `tracciati.stato` aggiornati a ogni chunk** (usati dalla console GovPay). |
@@ -202,7 +202,7 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 
 ### Punti di dettaglio residui (da chiarire in fase implementativa, non bloccanti)
 
-- **R1 (da D3a/D8)** — Perimetro esatto delle utility da portare: confermare la lista (generazione IUV, generazione numero avviso, `TracciatiConverter`, `PendenzaPostValidator`, `TrasformazioniUtils` FreeMarker) e la loro estraibilità da `govpay-core`/`govpay-common` senza trascinare l'intero monolite. Valutare se pubblicarle come modulo condiviso.
+- **R1 (da D3a/D8)** — *Superato*: il batch non porta le utility di caricamento del monolite.
 - **R2 (da D2)** — Ammissibilità delle tabelle `BATCH_*` di Spring Batch sullo schema GovPay (naming/segregazione); in alternativa schema dedicato per il solo JobRepository sullo stesso DB.
 - **R3 (da D8)** — *Superato*: loghi, dati del creditore e QR pagoPA sono responsabilità di pendenze-api.
 - **R4 (da D11)** — Contratto dell'endpoint REST di avvio on-demand (autenticazione, parametri: per dominio/per idTracciato/tutti), coerente con gli altri batch.
@@ -213,7 +213,7 @@ Un `Job` `elaborazioneTracciatoPendenzeJob` parametrizzato per `idTracciato` (id
 
 ## 5. Roadmap proposta
 
-1. **Fondazioni**: accesso dati sulle tabelle GovPay condivise + `JobRepository`; porting/estrazione delle utility critiche (R1).
+1. **Fondazioni**: accesso dati sulle tabelle GovPay condivise + `JobRepository`; client di pendenze-api.
 2. **Step di caricamento** (CSV+JSON) partizionato con restart + upsert Operazione + sync `bean_dati`.
 3. **Produzione esito** (JSON/CSV via FreeMarker).
 4. **Stampa degli avvisi** tramite le API v3 di pendenze-api + step stampe.
@@ -248,13 +248,13 @@ Inventario **verificato** delle letture di `it.govpay.core.utils.GovpayConfig` r
 | `getDimensionePoolCaricamentoTracciati()` | `it.govpay.thread.pool.caricamentoTracciati` | `10` | int | **MANTIENI** (pool caricamento) |
 | `getDimensionePoolCaricamentoTracciatiStampaAvvisi()` | `it.govpay.thread.pool.caricamentoTracciati.stampeAvvisiPagamento` | `10` | int | **MANTIENI** (concorrenza chiamate stampe — vedi D15) |
 
-**Ramo caricamento pendenza** (`OperazioneFactory → Versamento → Iuv/VersamentoUtils`) — **MANTIENI** (gestione pendenze)
+**Ramo caricamento pendenza** (`OperazioneFactory → Versamento → Iuv/VersamentoUtils`)
 | getter | property | default | tipo | esito |
 |---|---|---|---|---|
-| ⚠️ `getDefaultCustomIuvGenerator()` | `it.govpay.defaultCustomIuvGenerator.class` | `new CustomIuv()` | classe (prefisso IUV) | **MANTIENI** |
+| `getDefaultCustomIuvGenerator()` | `it.govpay.defaultCustomIuvGenerator.class` | `new CustomIuv()` | classe (prefisso IUV) | **RIMUOVI** (IUV e numero avviso sono generati da pendenze-api) |
 | `getCodTipoVersamentoPendenzeLibere()` | `it.govpay.versamenti.codTipoVersamentoPerPagamentiLiberi` | `"LIBERO"` (required) | String | **MANTIENI** |
 | `getCodTipoVersamentoPendenzeNonCensite()` | `it.govpay.versamenti.codTipoVersamentoPerTipiPendenzeNonCensiti` | `"LIBERO"` (required) | String | **MANTIENI** |
-| `isCensimentoTipiVersamentoSconosciutiEnabled()` | `it.govpay.versamenti.censimentoAutomaticoTipiPendenza.enabled` | `false` | boolean | **MANTIENI** |
+| `isCensimentoTipiVersamentoSconosciutiEnabled()` | `it.govpay.versamenti.censimentoAutomaticoTipiPendenza.enabled` | `false` | boolean | **RIMUOVI** (nessun censimento automatico) |
 
 **Ramo stampa avviso** (`AvvisoPagamento → AvvisoPagamento[V2]Utils → LabelAvvisiProperties`) — non riportate: l'avviso è composto da pendenze-api
 | getter | property | default | tipo | esito |
@@ -264,8 +264,7 @@ Inventario **verificato** delle letture di `it.govpay.core.utils.GovpayConfig` r
 | `getResourceDir()` | `it.govpay.resource.path` | `null` | String | **RIMUOVI** (non c'è più la customizzazione delle properties per dominio/tributo) |
 
 **Note di verifica**
-- Classi del flusso che **non** leggono `GovpayConfig` (quindi facili da portare): `CaricamentoTracciatoThread`, `CreaStampeTracciatoThread`, `TracciatiConverter`, `TracciatiUtils`, `TracciatiPendenzeManager`, `PendenzaPostValidator`, `TrasformazioniUtils`, modulo `jars/stampe`.
-- **IUV/numero avviso**: unica property sul percorso IUV è `getDefaultCustomIuvGenerator()` (prefisso). Il resto (`auxDigit`/`applicationCode`/`segregationCode`) deriva dai dati del dominio in `IuvBD`/`IuvUtils`, senza property → riduce il rischio di R1.
+- Classi del flusso che **non** leggono `GovpayConfig`: `CaricamentoTracciatoThread`, `CreaStampeTracciatoThread`, `TracciatiConverter`, `TracciatiUtils`, `TracciatiPendenzeManager`, `PendenzaPostValidator`, `TrasformazioniUtils`, modulo `jars/stampe`.
 - **Ramo stampa** (D8–D10): il batch non alimenta il contenuto dell'avviso, quindi non riporta le property relative; `resource.path` è **rimossa**.
 - Escluse perché non raggiungibili da questo flusso (metodi condivisi di altri rami): `getNavSondaPagoPA()`, `isAggiornamentoValiditaMandatorio()`; nota: `VersamentiBD.getMaxRisultati()` appartiene a `it.govpay.bd.GovpayConfig` (classe **diversa** da quella in esame).
 

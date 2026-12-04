@@ -55,8 +55,6 @@ public interface OperazioneRepository extends JpaRepository<Operazione, Long> {
 	Optional<Operazione> findFirstByIdTracciatoAndStatoOrderByLineaElaborazioneDesc(Long idTracciato,
 			StatoOperazione stato);
 
-	/** Numero di operazioni già registrate per il tracciato. */
-	long countByIdTracciato(Long idTracciato);
 
 	/** Operazioni del tracciato in ordine di linea, per la produzione dell'esito (paginata). */
 	List<Operazione> findByIdTracciatoOrderByLineaElaborazioneAsc(Long idTracciato, Pageable pageable);
