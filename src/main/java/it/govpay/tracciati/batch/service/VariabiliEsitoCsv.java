@@ -21,7 +21,6 @@ package it.govpay.tracciati.batch.service;
 
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Component;
 
@@ -30,7 +29,6 @@ import it.govpay.tracciati.batch.dto.EsitoOperazionePendenza;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.repository.ApplicazioneAnagraficaRepository;
 import it.govpay.tracciati.batch.repository.VersamentoRepository;
-import tools.jackson.databind.JsonNode;
 
 /**
  * Variabili del template di risposta di un tracciato CSV che descrivono la pendenza di
@@ -39,9 +37,6 @@ import tools.jackson.databind.JsonNode;
  */
 @Component
 public class VariabiliEsitoCsv {
-
-	/** Codici di documento generati per le pendenze senza documento. */
-	private static final Pattern DOCUMENTO_GENERATO = Pattern.compile("MIGR-.*|[0-9a-f]{32}");
 
 	private final ApplicazioneAnagraficaRepository applicazioneRepository;
 	private final VersamentoRepository versamentoRepository;
@@ -52,7 +47,12 @@ public class VariabiliEsitoCsv {
 		this.versamentoRepository = versamentoRepository;
 	}
 
-	public void aggiungi(Map<String, Object> variabili, Tracciato tracciato, EsitoOperazionePendenza esito) {
+	/**
+	 * @param codDocumento documento della pendenza come compare nel nome del PDF, null se la
+	 *                     pendenza non e' in un documento
+	 */
+	public void aggiungi(Map<String, Object> variabili, Tracciato tracciato, EsitoOperazionePendenza esito,
+			String codDocumento) {
 		if (tracciato.getCodDominio() != null) {
 			variabili.put("idDominio", tracciato.getCodDominio());
 			variabili.put("dominio", new ModelloEsito.Dominio(tracciato.getCodDominio()));
@@ -68,20 +68,17 @@ public class VariabiliEsitoCsv {
 			if (esito.getIdPendenza() != null) {
 				List<Object[]> righe = this.versamentoRepository.findDatiEsito(idApplicazione, esito.getIdPendenza());
 				if (!righe.isEmpty()) {
-					pendenza(variabili, esito, righe.get(0));
+					pendenza(variabili, esito, righe.get(0), codDocumento);
 				}
 			}
 		});
 	}
 
-	private static void pendenza(Map<String, Object> variabili, EsitoOperazionePendenza esito, Object[] riga) {
-		String codDocumento = documentoDellEsito(esito);
-		if (codDocumento == null && riga[3] != null && !DOCUMENTO_GENERATO.matcher(testo(riga[3])).matches()) {
-			codDocumento = testo(riga[3]);
-		}
+	private static void pendenza(Map<String, Object> variabili, EsitoOperazionePendenza esito, Object[] riga,
+			String codDocumento) {
 		String[] debitore = new String[11];
 		for (int i = 0; i < debitore.length; i++) {
-			debitore[i] = testo(riga[4 + i]);
+			debitore[i] = testo(riga[3 + i]);
 		}
 		Long idDocumento = codDocumento == null || riga[2] == null ? null : ((Number) riga[2]).longValue();
 		variabili.put("versamento", new ModelloEsito.Versamento(esito.getIdPendenza(), testo(riga[0]), idDocumento,
@@ -92,14 +89,6 @@ public class VariabiliEsitoCsv {
 		if (riga[1] != null) {
 			variabili.put("idTipoVersamento", testo(riga[1]));
 		}
-	}
-
-	private static String documentoDellEsito(EsitoOperazionePendenza esito) {
-		if (esito.getDati() == null) {
-			return null;
-		}
-		JsonNode numero = esito.getDati().path("numeroDocumento");
-		return numero.isString() ? numero.asString() : null;
 	}
 
 	private static String testo(Object valore) {

@@ -17,20 +17,26 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  *
  */
-package it.govpay.tracciati.batch.stampe;
+package it.govpay.tracciati.batch.service;
 
-import it.govpay.tracciati.batch.entity.Versamento;
+import org.springframework.stereotype.Component;
 
-/**
- * Risolve i dati dell'avviso non presenti sulla posizione debitoria: ente creditore (ragione
- * sociale, codice fiscale, loghi), IBAN e stringa QR pagoPA.
- *
- * <p><b>Seam architetturale (Punto 8):</b> l'implementazione concreta legge il dominio
- * ({@code DominioEntity} di govpay-common) e compone il QR pagoPA dall'IUV/numero avviso.
- * Richiede l'anagrafica del dominio e la logica di composizione QR; è la parte da completare
- * insieme a {@code CaricamentoService}.</p>
- */
-public interface DatiAvvisoResolver {
+import it.govpay.tracciati.batch.entity.Tracciato;
+import it.govpay.tracciati.batch.repository.OperatoreRepository;
 
-	DatiAvvisoCreditore risolvi(Versamento versamento);
+/** Operatore che ha caricato un tracciato. */
+@Component
+public class OperatoreTracciato {
+
+	private final OperatoreRepository operatoreRepository;
+
+	public OperatoreTracciato(OperatoreRepository operatoreRepository) {
+		this.operatoreRepository = operatoreRepository;
+	}
+
+	/** Principal dell'operatore, o null se il tracciato non lo indica. */
+	public String principal(Tracciato tracciato) {
+		return tracciato.getIdOperatore() == null ? null
+				: this.operatoreRepository.findPrincipal(tracciato.getIdOperatore()).orElse(null);
+	}
 }

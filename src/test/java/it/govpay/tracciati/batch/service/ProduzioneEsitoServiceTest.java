@@ -29,6 +29,7 @@ import static org.mockito.Mockito.when;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Pageable;
@@ -42,6 +43,8 @@ import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.repository.DominioAnagraficaRepository;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
+import it.govpay.tracciati.batch.stampe.PianificazioneStampe;
+import it.govpay.tracciati.batch.stampe.PianoStampe;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -51,9 +54,10 @@ class ProduzioneEsitoServiceTest {
 	private final OperazioneRepository operazioneRepository = mock(OperazioneRepository.class);
 	private final ObjectMapper objectMapper = JsonMapper.builder()
 			.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false).build();
+	private final PianificazioneStampe pianificazioneStampe = mock(PianificazioneStampe.class);
 	private final ProduzioneEsitoService service = new ProduzioneEsitoService(
 			this.operazioneRepository, this.objectMapper, new TrasformazioneCsvService(mock(DominioAnagraficaRepository.class)),
-			mock(VariabiliEsitoCsv.class));
+			mock(VariabiliEsitoCsv.class), this.pianificazioneStampe);
 
 	private Operazione op(long linea, TipoOperazione tipo, StatoOperazione stato, String cod) {
 		return Operazione.builder()
@@ -103,6 +107,8 @@ class ProduzioneEsitoServiceTest {
 		String template = "${tipoOperazione};${esitoOperazione};${descrizioneEsitoOperazione}";
 		String templateBase64 = Base64.getEncoder().encodeToString(template.getBytes(StandardCharsets.UTF_8));
 		EsitoCsvTemplate templateCsv = new EsitoCsvTemplate("TIPO;ESITO;DETTAGLIO", templateBase64);
+
+		when(this.pianificazioneStampe.pianifica(1L)).thenReturn(new PianoStampe(List.of(), 0, 0, Map.of()));
 
 		this.service.produciEsito(tracciato, templateCsv);
 

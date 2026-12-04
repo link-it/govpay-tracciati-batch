@@ -19,67 +19,62 @@
  */
 package it.govpay.tracciati.batch.stampe;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+
+import java.nio.charset.StandardCharsets;
 
 import org.junit.jupiter.api.Test;
 
 import it.govpay.tracciati.batch.dto.RisultatoStampa;
-import it.govpay.tracciati.batch.entity.Versamento;
-import it.govpay.tracciati.batch.repository.DocumentoRepository;
-import it.govpay.tracciati.stampe.client.model.Creditor;
-import it.govpay.tracciati.stampe.client.model.PaymentNotice;
+import it.govpay.tracciati.batch.pendenze.PendenzeApiClient;
+import it.govpay.tracciati.batch.pendenze.PendenzeApiSenzaRispostaException;
+import it.govpay.tracciati.batch.pendenze.RispostaPendenze;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 class StampaAvvisoServiceTest {
 
-	private final StampeClient stampeClient = mock(StampeClient.class);
-	private final DocumentoRepository documentoRepository = mock(DocumentoRepository.class);
-	private final DatiAvvisoResolver datiAvvisoResolver = mock(DatiAvvisoResolver.class);
+	private static final byte[] PDF = "%PDF-1.7".getBytes(StandardCharsets.US_ASCII);
 
-	private final StampaAvvisoService service = new StampaAvvisoService(
-			new PaymentNoticeMapper(), this.stampeClient, this.documentoRepository, this.datiAvvisoResolver);
+	private final PendenzeApiClient client = mock(PendenzeApiClient.class);
+	private final StampaAvvisoService service = new StampaAvvisoService(this.client);
+	private final ObjectNode corpo = JsonMapper.builder().build().createObjectNode();
 
-	private Versamento versamentoConAvviso() {
-		return Versamento.builder().id(10L).idDominio(1L).codVersamentoEnte("P1")
-				.debitoreIdentificativo("RSSMRA80A01H501U").debitoreAnagrafica("Mario Rossi")
-				.importoTotale(50.0).numeroAvviso("301000000000000123").build();
-	}
+	private final RichiestaAvviso pendenza = new RichiestaAvviso("APP", "P1", null, null, this.corpo, "D_AV", 1);
+	private final RichiestaAvviso documento = new RichiestaAvviso("APP", "P1", "APPDDOC", "CF", this.corpo,
+			"D_DOC_DOC", 2);
 
 	@Test
-	void stampaOkRitornaPdf() {
-		Versamento v = versamentoConAvviso();
-		when(this.datiAvvisoResolver.risolvi(v)).thenReturn(
-				new DatiAvvisoCreditore(new Creditor().fiscalCode("01234567890").businessName("Comune"), null, "qr", null, null, null, null));
-		when(this.stampeClient.creaAvvisoStandard(any(PaymentNotice.class))).thenReturn(new byte[]{9, 8, 7});
+	void senzaDocumentoStampaLaPendenza() {
+		when(this.client.stampaPendenza("APP", "P1", this.corpo, "op")).thenReturn(new RispostaPendenze(200, PDF));
 
-		RisultatoStampa esito = this.service.stampa(v);
+		RisultatoStampa esito = this.service.stampa(this.pendenza, "op");
 
 		assertTrue(esito.ok());
-		assertArrayEquals(new byte[]{9, 8, 7}, esito.pdf());
+		assertEquals("D_AV", esito.nomeFile());
 	}
 
 	@Test
-	void senzaNumeroAvvisoNonStampa() {
-		Versamento v = Versamento.builder().id(11L).idDominio(1L).build();
-		RisultatoStampa esito = this.service.stampa(v);
-		assertFalse(esito.ok());
-		verify(this.stampeClient, times(0)).creaAvvisoStandard(any());
+	void conDocumentoStampaLaPosizioneDelDebitore() {
+		when(this.client.stampaPosizione("APP", "APPDDOC", "CF", this.corpo, "op"))
+				.thenReturn(new RispostaPendenze(200, PDF));
+
+		assertTrue(this.service.stampa(this.documento, "op").ok());
 	}
 
 	@Test
-	void erroreClientProduceEsitoKo() {
-		Versamento v = versamentoConAvviso();
-		when(this.datiAvvisoResolver.risolvi(v)).thenReturn(
-				new DatiAvvisoCreditore(new Creditor().fiscalCode("01234567890").businessName("Comune"), null, "qr", null, null, null, null));
-		when(this.stampeClient.creaAvvisoStandard(any(PaymentNotice.class))).thenThrow(new RuntimeException("servizio non disponibile"));
+	void ogniFallimentoEKo() {
+		when(this.client.stampaPendenza("APP", "P1", this.corpo, "op"))
+				.thenReturn(new RispostaPendenze(422, "{\"detail\":\"marca da bollo\"}".getBytes()))
+				.thenReturn(new RispostaPendenze(200, "troncato".getBytes()))
+				.thenThrow(new PendenzeApiSenzaRispostaException("non raggiungibile"));
 
-		RisultatoStampa esito = this.service.stampa(v);
-		assertFalse(esito.ok());
+		assertTrue(this.service.stampa(this.pendenza, "op").errore().contains("marca da bollo"));
+		assertFalse(this.service.stampa(this.pendenza, "op").ok());
+		assertEquals("non raggiungibile", this.service.stampa(this.pendenza, "op").errore());
 	}
 }

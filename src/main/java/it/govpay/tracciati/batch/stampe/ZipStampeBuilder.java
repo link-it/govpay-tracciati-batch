@@ -22,17 +22,14 @@ package it.govpay.tracciati.batch.stampe;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.HashSet;
-import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import it.govpay.tracciati.batch.dto.RisultatoStampa;
 
 /**
- * Costruisce lo ZIP degli avvisi PDF di un tracciato, deduplicando per documento/numero avviso
- * (port di {@code TracciatiUtils.aggiungiStampaAvviso}): per i documenti multi-rata si mantiene una
- * sola copia. Stateful: un'istanza per tracciato.
+ * Costruisce lo ZIP degli avvisi PDF di un tracciato. I nomi dei risultati devono essere
+ * distinti. Stateful: un'istanza per tracciato.
  *
  * <p>Scrive direttamente sullo stream di destinazione (tipicamente quello verso la colonna
  * {@code tracciati.zip_stampe}, vedi {@link ZipStampeStore}) senza accumulare l'archivio in memoria.
@@ -44,39 +41,24 @@ public class ZipStampeBuilder {
 	private static final String MESSAGGIO_NESSUN_AVVISO = "Attenzione: non sono presenti inserimenti andati a buon fine nel tracciato selezionato.";
 
 	private final ZipOutputStream zos;
-	private final Set<String> numeriAvviso = new HashSet<>();
-	private final Set<String> numeriDocumento = new HashSet<>();
-	private int numeroPdf = 0;
+	private int numeroPdf;
 
 	public ZipStampeBuilder(OutputStream destinazione) {
 		this.zos = new ZipOutputStream(destinazione);
 	}
 
-	/** Aggiunge il PDF dell'avviso allo ZIP, saltando gli esiti KO e i duplicati. */
+	/** Aggiunge il PDF dell'avviso allo ZIP, saltando gli esiti KO. */
 	public void aggiungi(RisultatoStampa risultato) throws IOException {
 		if (!risultato.ok() || risultato.pdf() == null) {
 			return;
 		}
-		String dominio = risultato.codDominio() != null ? risultato.codDominio() : "";
-		String fileName;
-		if (risultato.numeroDocumento() != null) {
-			if (!this.numeriDocumento.add(dominio + risultato.numeroDocumento())) {
-				return; // documento già inserito (multi-rata)
-			}
-			fileName = dominio + "_DOC_" + risultato.numeroDocumento() + ".pdf";
-		} else {
-			if (risultato.numeroAvviso() == null || !this.numeriAvviso.add(dominio + risultato.numeroAvviso())) {
-				return; // senza numero avviso, oppure già inserito
-			}
-			fileName = dominio + "_" + risultato.numeroAvviso() + ".pdf";
-		}
-		this.zos.putNextEntry(new ZipEntry(fileName));
+		this.zos.putNextEntry(new ZipEntry(risultato.nomeFile() + ".pdf"));
 		this.zos.write(risultato.pdf());
 		this.zos.closeEntry();
 		this.numeroPdf++;
 	}
 
-	/** Numero di PDF effettivamente inseriti (al netto dei duplicati). */
+	/** Numero di PDF inseriti. */
 	public int getNumeroPdf() {
 		return this.numeroPdf;
 	}

@@ -25,6 +25,11 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipEntry;
+import java.util.stream.Collectors;
+import java.util.Set;
+import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
@@ -46,7 +51,6 @@ import org.springframework.batch.core.launch.JobOperator;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -159,6 +163,8 @@ class CaricamentoPendenzeIntegrationTest {
 		registry.add("govpay.tracciati.pendenze-api.read-timeout-ms", () -> "500");
 		registry.add("govpay.tracciati.pendenze-api.base-url",
 				() -> "http://127.0.0.1:" + SERVER.getAddress().getPort() + "/v2");
+		registry.add("govpay.tracciati.pendenze-api.v3-base-url",
+				() -> "http://127.0.0.1:" + SERVER.getAddress().getPort() + "/v3");
 	}
 
 	@AfterAll
@@ -179,6 +185,9 @@ class CaricamentoPendenzeIntegrationTest {
 		this.jdbc.execute("ALTER TABLE operazioni ALTER COLUMN dati_richiesta SET DATA TYPE VARBINARY(100000)");
 		this.jdbc.execute("ALTER TABLE operazioni ALTER COLUMN dati_risposta SET DATA TYPE VARBINARY(100000)");
 		this.jdbc.execute("SET REFERENTIAL_INTEGRITY FALSE");
+		this.jdbc.execute("ALTER TABLE tracciati ADD COLUMN IF NOT EXISTS zip_stampe VARBINARY(1000000)");
+		this.jdbc.execute("ALTER TABLE versamenti ADD COLUMN IF NOT EXISTS numero_rata INT");
+		this.jdbc.execute("ALTER TABLE versamenti ALTER COLUMN proprieta SET DATA TYPE CLOB");
 		// tabelle e colonna del modello delle posizioni debitorie non mappate dalle entity del batch
 		this.jdbc.execute("ALTER TABLE versamenti ADD COLUMN IF NOT EXISTS id_opzione_pagamento BIGINT");
 		this.jdbc.execute("CREATE TABLE IF NOT EXISTS pd_debitori "
@@ -200,6 +209,8 @@ class CaricamentoPendenzeIntegrationTest {
 		this.jdbc.execute("CREATE TABLE IF NOT EXISTS opzioni_pagamento (id BIGINT PRIMARY KEY, id_pd_debitore BIGINT)");
 		this.jdbc.execute("DELETE FROM opzioni_pagamento");
 		this.jdbc.execute("DELETE FROM pd_debitori");
+		this.jdbc.execute("CREATE TABLE IF NOT EXISTS documenti (id BIGINT PRIMARY KEY, cod_documento VARCHAR(35), "
+				+ "descrizione VARCHAR(255), id_applicazione BIGINT, id_dominio BIGINT)");
 		this.jdbc.execute("DELETE FROM documenti");
 		this.operazioneRepository.deleteAll();
 		this.tracciatoRepository.deleteAll();
@@ -288,8 +299,8 @@ class CaricamentoPendenzeIntegrationTest {
 		assertEquals("DEL_OK", esito.path("annullamenti").get(1).path("esito").asString());
 		assertEquals("DEL_KO", esito.path("annullamenti").get(2).path("esito").asString());
 
-		// le pendenze annullate non sono avvisi da stampare
-		assertTrue(this.versamentoRepository.findVersamentiDaStampare(tracciato.getId(), PageRequest.of(0, 10)).isEmpty());
+		// solo gli inserimenti riusciti sono avvisi da stampare
+		assertEquals(1, this.versamentoRepository.findAvvisiTracciato(tracciato.getId()).size());
 
 		TracciatoPendenza beanDati = beanDati(tracciato);
 		assertEquals(3, beanDati.getNumAddTotali());
@@ -346,7 +357,7 @@ class CaricamentoPendenzeIntegrationTest {
 					? new Risposta(201, "{\"numeroAvviso\":\"301000000000000001\",\"numeroDocumento\":\"DOC1\"}")
 					: new Risposta(200, "");
 		};
-		Tracciato tracciato = tracciatoCsv("intestazione\n" + rigaStandard("NUOVA", "10.50") + "\n"
+		Tracciato tracciato = tracciatoCsv("intestazione\n" + rigaInDocumento("NUOVA", "DOC1", "10.50") + "\n"
 				+ rigaStandard("RIFIUTATA", "1.00") + "\n" + rigaStandard("DA-ANNULLARE", "0") + "\n");
 
 		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
@@ -458,6 +469,139 @@ class CaricamentoPendenzeIntegrationTest {
 				+ "'00100', 'Roma', 'RM', 'IT', 'm@example.org', '333')", id);
 		this.jdbc.update("INSERT INTO pd_debitori (id, id_documento, id_debitore) VALUES (?, ?, ?)", id, id, id);
 		this.jdbc.update("INSERT INTO opzioni_pagamento (id, id_pd_debitore) VALUES (?, ?)", id, id);
+	}
+
+	@Test
+	void stampaDegliAvvisiTramitePendenzeApi() throws Exception {
+		debitoreEDocumento("RATA1", "DOC1");
+		debitoreEDocumento("RATA2", "DOC1");
+		debitoreEDocumento("SOLA", "0123456789abcdef0123456789abcdef");
+		debitoreEDocumento("SENZA-AVVISO", "fedcba9876543210fedcba9876543210");
+		debitoreEDocumento("RIFIUTATA", "MIGR-1");
+		// le due rate sono dello stesso debitore sullo stesso documento
+		numero("RATA1", "301000000000000011", 1);
+		numero("RATA2", "301000000000000012", 2);
+		numero("SOLA", "301000000000000013", 0);
+		numero("SENZA-AVVISO", null, 0);
+		numero("RIFIUTATA", "301000000000000014", 0);
+		this.jdbc.update("UPDATE versamenti SET proprieta = ? WHERE cod_versamento_ente = 'RATA1'",
+				"{\"linguaSecondaria\":\"de\",\"linguaSecondariaCausale\":\"Gebuehr\","
+						+ "\"informativaImportoAvviso\":\"nota\"}");
+		this.jdbc.update("UPDATE versamenti SET proprieta = ? WHERE cod_versamento_ente = 'SOLA'",
+				"{\"linguaSecondaria\":\"false\"}");
+		comportamento = c -> {
+			if (!c.path().endsWith("/stampa")) {
+				return new Risposta(200, "{}");
+			}
+			return c.path().contains("RIFIUTATA") ? new Risposta(422, "{\"detail\":\"marca da bollo\"}")
+					: new Risposta(200, "%PDF-prova");
+		};
+		StringBuilder json = new StringBuilder("{\"idTracciato\":\"t\",\"idDominio\":\"" + DOMINIO
+				+ "\",\"inserimenti\":[");
+		for (String id : List.of("RATA2", "RATA1", "SOLA", "SENZA-AVVISO", "RIFIUTATA")) {
+			json.append("{\"idA2A\":\"APP\",\"idPendenza\":\"").append(id)
+					.append(id.startsWith("RATA") ? "\",\"documento\":{\"identificativo\":\"DOC1\"}," : "\",")
+					.append("\"idTipoPendenza\":\"T\",\"importo\":1,")
+					.append("\"soggettoPagatore\":{\"tipo\":\"F\",\"identificativo\":\"X\",\"anagrafica\":\"X\"}},");
+		}
+		json.setCharAt(json.length() - 1, ']');
+		Tracciato tracciato = tracciato(json.append('}').toString());
+		tracciato.setBeanDati("{\"stepElaborazione\":\"NUOVO\",\"stampaAvvisi\":true}");
+		tracciato = this.tracciatoRepository.save(tracciato);
+
+		esegui();
+
+		List<Chiamata> stampe = CHIAMATE.stream().filter(c -> c.path().endsWith("/stampa")).toList();
+		assertEquals(Set.of("/v3/posizioni-debitorie/APP/APP" + DOMINIO + "DOC1/stampa",
+				"/v3/pendenze/APP/SOLA/stampa", "/v3/pendenze/APP/RIFIUTATA/stampa"),
+				stampe.stream().map(Chiamata::path).collect(Collectors.toSet()));
+		assertEquals(3, stampe.size());
+		Chiamata documento = chiamata("/v3/posizioni-debitorie/APP/APP" + DOMINIO + "DOC1/stampa");
+		assertEquals("mario.rossi", documento.operatore());
+		assertEquals(this.objectMapper.readTree("{\"informativaImporto\":\"nota\",\"linguaSecondaria\":\"de\","
+				+ "\"causaleTradotta\":\"Gebuehr\"}"), this.objectMapper.readTree(documento.corpo()));
+		assertEquals("{}", chiamata("/v3/pendenze/APP/SOLA/stampa").corpo());
+
+		TracciatoPendenza beanDati = beanDati(tracciato);
+		assertEquals(5, beanDati.getNumStampeTotali());
+		assertEquals(4, beanDati.getNumStampeOk());
+		assertEquals(1, beanDati.getNumStampeKo());
+		assertEquals(StatoElaborazione.COMPLETATO, ricarica(tracciato).getStato());
+		assertEquals(List.of(DOMINIO + "_DOC_DOC1.pdf", DOMINIO + "_301000000000000013.pdf"),
+				nomiNelloZip(tracciato));
+	}
+
+	@Test
+	void nomiDeiPdfUgualiNelReportENelloZip() throws Exception {
+		configuraTracciatoCsv();
+		String esadecimale = "0123456789abcdef0123456789abcdef";
+		// stesso codice documento per due debitori
+		debitoreEDocumento("PRIMO", "DOC1");
+		debitoreEDocumento("SECONDO", "DOC1");
+		this.jdbc.update("UPDATE debitori SET identificativo = 'BNCNNA80A41H501X' WHERE id = "
+				+ "(SELECT id FROM versamenti WHERE cod_versamento_ente = 'SECONDO')");
+		// documento indicato dal client con un codice di 32 caratteri esadecimali
+		debitoreEDocumento("ESA1", esadecimale);
+		debitoreEDocumento("ESA2", esadecimale);
+		// riga senza documento su una pendenza che ha un documento generato
+		debitoreEDocumento("SOLA", "fedcba9876543210fedcba9876543210");
+		numero("PRIMO", "301000000000000021", 1);
+		numero("SECONDO", "301000000000000022", 1);
+		numero("ESA1", "301000000000000023", 1);
+		numero("ESA2", "301000000000000024", 2);
+		numero("SOLA", "301000000000000025", 1);
+		comportamento = c -> c.path().endsWith("/stampa") ? new Risposta(200, "%PDF-prova")
+				: new Risposta(200, "{}");
+		Tracciato tracciato = tracciatoCsv("intestazione\n" + rigaInDocumento("PRIMO", "DOC1") + "\n"
+				+ rigaInDocumento("SECONDO", "DOC1") + "\n" + rigaInDocumento("ESA1", esadecimale) + "\n"
+				+ rigaInDocumento("ESA2", esadecimale) + "\n" + rigaStandard("SOLA", "1.00") + "\n");
+		tracciato.setBeanDati("{\"stepElaborazione\":\"NUOVO\",\"stampaAvvisi\":true}");
+		tracciato = this.tracciatoRepository.save(tracciato);
+
+		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
+
+		List<String> nelReport = new String(ricarica(tracciato).getRawEsito(), StandardCharsets.UTF_8).lines()
+				.skip(1).filter(r -> !r.isBlank()).map(r -> r.split(",")[5]).toList();
+		assertEquals(List.of(DOMINIO + "_DOC_DOC1.pdf", DOMINIO + "_DOC_DOC1_2.pdf",
+				DOMINIO + "_DOC_" + esadecimale + ".pdf", DOMINIO + "_DOC_" + esadecimale + ".pdf",
+				DOMINIO + "_301000000000000025.pdf"), nelReport);
+		assertEquals(nelReport.stream().distinct().toList(), nomiNelloZip(tracciato));
+		assertEquals(4, CHIAMATE.stream().filter(c -> c.path().endsWith("/stampa")).count());
+		assertEquals(5, beanDati(tracciato).getNumStampeOk());
+	}
+
+	private List<String> nomiNelloZip(Tracciato tracciato) throws IOException {
+		byte[] zip = this.jdbc.queryForObject("SELECT zip_stampe FROM tracciati WHERE id = ?", byte[].class,
+				tracciato.getId());
+		List<String> nomi = new ArrayList<>();
+		try (ZipInputStream archivio = new ZipInputStream(new ByteArrayInputStream(zip))) {
+			for (ZipEntry voce = archivio.getNextEntry(); voce != null; voce = archivio.getNextEntry()) {
+				nomi.add(voce.getName());
+			}
+		}
+		return nomi;
+	}
+
+	private static String rigaInDocumento(String idPendenza, String codDocumento) {
+		return rigaInDocumento(idPendenza, codDocumento, "1.00");
+	}
+
+	private static String rigaInDocumento(String idPendenza, String codDocumento, String importo) {
+		String[] colonne = rigaStandard(idPendenza, importo).split(",", -1);
+		colonne[83] = codDocumento;
+		colonne[84] = "documento";
+		colonne[85] = "1";
+		return String.join(",", colonne);
+	}
+
+	private void numero(String idPendenza, String numeroAvviso, int rata) {
+		Long id = this.versamentoRepository.findByIdApplicazioneAndCodVersamentoEnte(7L, idPendenza).get().getId();
+		this.jdbc.update("UPDATE versamenti SET numero_avviso = ?, numero_rata = ? WHERE id = ?", numeroAvviso, rata,
+				id);
+		if (idPendenza.equals("RATA2")) {
+			Long prima = this.versamentoRepository.findByIdApplicazioneAndCodVersamentoEnte(7L, "RATA1").get().getId();
+			this.jdbc.update("UPDATE pd_debitori SET id_documento = ? WHERE id = ?", prima, id);
+		}
 	}
 
 	private Tracciato tracciatoCsv(String csv) {

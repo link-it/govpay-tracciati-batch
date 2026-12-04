@@ -49,7 +49,7 @@ class PendenzeApiClientTest {
 
 	private static String messaggio(String url) {
 		JsonMapper mapper = JsonMapper.builder().build();
-		PendenzeApiClient client = new PendenzeApiClient(mapper, url, "", "", 2000, 2000);
+		PendenzeApiClient client = new PendenzeApiClient(mapper, url, url, "", "", 2000, 2000);
 		return assertThrows(PendenzeApiSenzaRispostaException.class,
 				() -> client.put("APP", "P1", mapper.createObjectNode(), null)).getMessage();
 	}

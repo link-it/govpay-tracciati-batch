@@ -40,8 +40,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Client delle scritture v2 di {@code govpay-pendenze-api}, chiamate con l'utenza del batch per
- * conto dell'applicazione {@code idA2A}. L'operatore che ha caricato il tracciato e' indicato
+ * Client di {@code govpay-pendenze-api}: scritture delle pendenze (v2) e stampa degli avvisi
+ * (v3), chiamate con l'utenza del batch per conto dell'applicazione {@code idA2A}. L'operatore che ha caricato il tracciato e' indicato
  * nell'header {@value #ON_BEHALF_OF_HEADER}.
  *
  * <p>Ogni chiamata e' eseguita una sola volta. L'assenza di risposta solleva
@@ -54,60 +54,100 @@ public class PendenzeApiClient {
 
 	private static final MediaType JSON_PATCH = MediaType.valueOf("application/json-patch+json");
 	private static final String PATH_PENDENZA = "/pendenze/{idA2A}/{idPendenza}";
+	private static final String PATH_STAMPA_POSIZIONE =
+			"/posizioni-debitorie/{idA2A}/{idPosizioneDebitoria}/stampa?idDebitore={idDebitore}";
 
 	private final ObjectMapper objectMapper;
-	private final boolean configurato;
-	private final RestClient restClient;
+	private final RestClient scritture;
+	private final RestClient stampe;
 
 	public PendenzeApiClient(ObjectMapper objectMapper,
 			@Value("${govpay.tracciati.pendenze-api.base-url:}") String baseUrl,
+			@Value("${govpay.tracciati.pendenze-api.v3-base-url:}") String baseUrlV3,
 			@Value("${govpay.tracciati.pendenze-api.username:}") String username,
 			@Value("${govpay.tracciati.pendenze-api.password:}") String password,
 			@Value("${govpay.tracciati.pendenze-api.connect-timeout-ms:10000}") int connectTimeoutMs,
 			@Value("${govpay.tracciati.pendenze-api.read-timeout-ms:60000}") int readTimeoutMs) {
 		this.objectMapper = objectMapper;
-		this.configurato = !baseUrl.isBlank();
 		HttpClient httpClient = HttpClient.newBuilder()
 				.version(HttpClient.Version.HTTP_1_1)
 				.connectTimeout(Duration.ofMillis(connectTimeoutMs))
 				.build();
 		JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
 		requestFactory.setReadTimeout(Duration.ofMillis(readTimeoutMs));
-		RestClient.Builder builder = RestClient.builder().requestFactory(requestFactory);
-		if (this.configurato) {
-			builder.baseUrl(baseUrl);
+		this.scritture = client(requestFactory, baseUrl, username, password);
+		this.stampe = client(requestFactory, baseUrlV3, username, password);
+	}
+
+	/** Null se l'URL non e' configurato. */
+	private static RestClient client(JdkClientHttpRequestFactory requestFactory, String baseUrl, String username,
+			String password) {
+		if (baseUrl.isBlank()) {
+			return null;
 		}
+		RestClient.Builder builder = RestClient.builder().requestFactory(requestFactory).baseUrl(baseUrl);
 		if (!username.isBlank()) {
 			builder.defaultHeaders(headers -> headers.setBasicAuth(username, password));
 		}
-		this.restClient = builder.build();
+		return builder.build();
 	}
 
 	/** Inserimento o aggiornamento: {@code PUT /pendenze/{idA2A}/{idPendenza}}. */
 	public RispostaPendenze put(String idA2A, String idPendenza, ObjectNode pendenza, String operatore) {
-		return invia(HttpMethod.PUT, idA2A, idPendenza, pendenza, operatore);
+		return scrivi(HttpMethod.PUT, idA2A, idPendenza, pendenza, operatore);
 	}
 
 	/** Modifica parziale: {@code PATCH /pendenze/{idA2A}/{idPendenza}}. */
 	public RispostaPendenze patch(String idA2A, String idPendenza, List<ObjectNode> operazioni, String operatore) {
-		return invia(HttpMethod.PATCH, idA2A, idPendenza, operazioni, operatore);
+		return scrivi(HttpMethod.PATCH, idA2A, idPendenza, operazioni, operatore);
 	}
 
-	private RispostaPendenze invia(HttpMethod metodo, String idA2A, String idPendenza, Object corpo,
+	/** Avviso PDF di una pendenza: {@code POST /pendenze/{idA2A}/{idPendenza}/stampa} (v3). */
+	public RispostaPendenze stampaPendenza(String idA2A, String idPendenza, ObjectNode personalizzazione,
 			String operatore) {
-		if (!this.configurato) {
+		return stampa(personalizzazione, operatore, PATH_PENDENZA + "/stampa", idA2A, idPendenza);
+	}
+
+	/**
+	 * Avviso PDF di un debitore di una posizione debitoria:
+	 * {@code POST /posizioni-debitorie/{idA2A}/{idPosizioneDebitoria}/stampa} (v3).
+	 */
+	public RispostaPendenze stampaPosizione(String idA2A, String idPosizioneDebitoria, String idDebitore,
+			ObjectNode personalizzazione, String operatore) {
+		return stampa(personalizzazione, operatore, PATH_STAMPA_POSIZIONE, idA2A, idPosizioneDebitoria, idDebitore);
+	}
+
+	private RispostaPendenze scrivi(HttpMethod metodo, String idA2A, String idPendenza, Object corpo,
+			String operatore) {
+		return invia(configurato(this.scritture, "base-url"), metodo,
+				metodo == HttpMethod.PATCH ? JSON_PATCH : MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON,
+				corpo, operatore, PATH_PENDENZA, idA2A, idPendenza);
+	}
+
+	private RispostaPendenze stampa(Object corpo, String operatore, String path, Object... variabili) {
+		return invia(configurato(this.stampe, "v3-base-url"), HttpMethod.POST, MediaType.APPLICATION_JSON,
+				MediaType.APPLICATION_PDF, corpo, operatore, path, variabili);
+	}
+
+	private static RestClient configurato(RestClient client, String proprieta) {
+		if (client == null) {
 			throw new PendenzeApiSenzaRispostaException(
-					"URL di govpay-pendenze-api non configurato (govpay.tracciati.pendenze-api.base-url)");
+					"URL di govpay-pendenze-api non configurato (govpay.tracciati.pendenze-api." + proprieta + ")");
 		}
+		return client;
+	}
+
+	private RispostaPendenze invia(RestClient client, HttpMethod metodo, MediaType contenuto, MediaType atteso,
+			Object corpo, String operatore, String path, Object... variabili) {
 		byte[] json = this.objectMapper.writer()
 				.with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
 				.writeValueAsBytes(corpo);
 		try {
-			return this.restClient.method(metodo)
-					.uri(PATH_PENDENZA, idA2A, idPendenza)
+			return client.method(metodo)
+					.uri(path, variabili)
 					.headers(headers -> impostaOperatore(headers, operatore))
-					.contentType(metodo == HttpMethod.PATCH ? JSON_PATCH : MediaType.APPLICATION_JSON)
-					.accept(MediaType.APPLICATION_JSON, MediaType.APPLICATION_PROBLEM_JSON)
+					.contentType(contenuto)
+					.accept(atteso, MediaType.APPLICATION_PROBLEM_JSON)
 					.body(json)
 					.exchange((request, response) -> new RispostaPendenze(response.getStatusCode().value(),
 							leggi(response.getBody())));

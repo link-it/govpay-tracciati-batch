@@ -40,6 +40,7 @@ import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
+import it.govpay.tracciati.batch.stampe.PianificazioneStampe;
 import tools.jackson.core.StreamWriteFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
@@ -63,10 +64,13 @@ public class ProduzioneEsitoService {
 	private final ObjectMapper objectMapper;
 	private final TrasformazioneCsvService trasformazioneCsvService;
 	private final VariabiliEsitoCsv variabiliEsitoCsv;
+	private final PianificazioneStampe pianificazioneStampe;
 
 	public ProduzioneEsitoService(OperazioneRepository operazioneRepository, ObjectMapper objectMapper,
-			TrasformazioneCsvService trasformazioneCsvService, VariabiliEsitoCsv variabiliEsitoCsv) {
+			TrasformazioneCsvService trasformazioneCsvService, VariabiliEsitoCsv variabiliEsitoCsv,
+			PianificazioneStampe pianificazioneStampe) {
 		this.variabiliEsitoCsv = variabiliEsitoCsv;
+		this.pianificazioneStampe = pianificazioneStampe;
 		this.operazioneRepository = operazioneRepository;
 		this.objectMapper = objectMapper;
 		this.trasformazioneCsvService = trasformazioneCsvService;
@@ -125,15 +129,17 @@ public class ProduzioneEsitoService {
 		if (!header.endsWith("\n")) {
 			sb.append('\n');
 		}
-		forEachOperazione(tracciato.getId(), op -> sb.append(rigaCsv(tracciato, templateCsv, op)));
+		Map<Long, String> documenti = this.pianificazioneStampe.pianifica(tracciato.getId()).documenti();
+		forEachOperazione(tracciato.getId(),
+				op -> sb.append(rigaCsv(tracciato, templateCsv, op, documenti.get(op.getLineaElaborazione()))));
 		return sb.toString().getBytes(StandardCharsets.UTF_8);
 	}
 
-	private String rigaCsv(Tracciato tracciato, EsitoCsvTemplate templateCsv, Operazione op) {
+	private String rigaCsv(Tracciato tracciato, EsitoCsvTemplate templateCsv, Operazione op, String documento) {
 		EsitoOperazionePendenza esito = leggiEsito(op);
 		Map<String, Object> variabili = new HashMap<>();
 		variabili.put("headerRisposta", templateCsv.headerRisposta());
-		this.variabiliEsitoCsv.aggiungi(variabili, tracciato, esito);
+		this.variabiliEsitoCsv.aggiungi(variabili, tracciato, esito, documento);
 		variabili.put("esitoOperazione", op.getStato().name());
 		if (esito.getDescrizioneEsito() != null) {
 			variabili.put("descrizioneEsitoOperazione", esito.getDescrizioneEsito());

@@ -19,25 +19,18 @@
  */
 package it.govpay.tracciati.batch.stampe;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
+import java.util.List;
+import java.util.Map;
 
 /**
- * Composizione della stringa QR pagoPA (formato 002), port di
- * {@code IuvUtils.buildQrCode002} della procedura legacy (ramo con numero avviso):
- * {@code PAGOPA|002|<numeroAvviso>|<codDominio>|<importoInCentesimi>}.
+ * Stampe di un tracciato.
+ *
+ * @param richieste  avvisi da richiedere
+ * @param senzaAvviso pendenze senza numero avviso, per cui non c'e' nulla da stampare
+ * @param nonTrovate pendenze inserite che non risultano sul database
+ * @param documenti  per le linee con pendenza in un documento, il codice come compare nel nome
+ *                   del PDF
  */
-public final class QrCodeUtils {
-
-	private QrCodeUtils() {
-		// utility
-	}
-
-	public static String buildQrCodePagoPa(String numeroAvviso, String codDominio, double importoTotale) {
-		String centesimi = BigDecimal.valueOf(importoTotale)
-				.movePointRight(2)
-				.setScale(0, RoundingMode.HALF_UP)
-				.toPlainString();
-		return "PAGOPA|002|" + numeroAvviso + "|" + codDominio + "|" + centesimi;
-	}
+public record PianoStampe(List<RichiestaAvviso> richieste, int senzaAvviso, int nonTrovate,
+		Map<Long, String> documenti) {
 }

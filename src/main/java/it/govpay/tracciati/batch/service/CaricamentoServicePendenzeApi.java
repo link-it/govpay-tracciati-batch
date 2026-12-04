@@ -36,7 +36,6 @@ import it.govpay.tracciati.batch.pendenze.PendenzeApiClient;
 import it.govpay.tracciati.batch.pendenze.RispostaPendenze;
 import it.govpay.tracciati.batch.repository.ApplicazioneAnagraficaRepository;
 import it.govpay.tracciati.batch.repository.DominioAnagraficaRepository;
-import it.govpay.tracciati.batch.repository.OperatoreRepository;
 import it.govpay.tracciati.batch.repository.RiferimentoVersamento;
 import it.govpay.tracciati.batch.repository.VersamentoRepository;
 import tools.jackson.core.JacksonException;
@@ -71,19 +70,19 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 	private final ApplicazioneAnagraficaRepository applicazioneRepository;
 	private final DominioAnagraficaRepository dominioRepository;
 	private final VersamentoRepository versamentoRepository;
-	private final OperatoreRepository operatoreRepository;
+	private final OperatoreTracciato operatore;
 	private final CompletamentoPendenza completamento;
 
 	public CaricamentoServicePendenzeApi(PendenzeApiClient client, ObjectMapper objectMapper,
 			ApplicazioneAnagraficaRepository applicazioneRepository, DominioAnagraficaRepository dominioRepository,
-			VersamentoRepository versamentoRepository, OperatoreRepository operatoreRepository,
+			VersamentoRepository versamentoRepository, OperatoreTracciato operatore,
 			CompletamentoPendenza completamento) {
 		this.client = client;
 		this.objectMapper = objectMapper;
 		this.applicazioneRepository = applicazioneRepository;
 		this.dominioRepository = dominioRepository;
 		this.versamentoRepository = versamentoRepository;
-		this.operatoreRepository = operatoreRepository;
+		this.operatore = operatore;
 		this.completamento = completamento;
 	}
 
@@ -95,7 +94,7 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 		corpo.remove(CAMPI_NON_INVIATI);
 		this.completamento.completa(corpo);
 
-		RispostaPendenze risposta = this.client.put(idA2A, idPendenza, corpo, operatore(tracciato));
+		RispostaPendenze risposta = this.client.put(idA2A, idPendenza, corpo, this.operatore.principal(tracciato));
 
 		Long idApplicazione = idApplicazione(idA2A).orElse(null);
 		if (!risposta.ok()) {
@@ -136,7 +135,7 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 		if (motivo != null && !motivo.isBlank()) {
 			operazioni.add(sostituzione("/descrizioneStato", motivo));
 		}
-		RispostaPendenze risposta = this.client.patch(idA2A, idPendenza, operazioni, operatore(tracciato));
+		RispostaPendenze risposta = this.client.patch(idA2A, idPendenza, operazioni, this.operatore.principal(tracciato));
 		if (!risposta.ok()) {
 			return rifiuto(risposta, idApplicazione, idPendenza);
 		}
@@ -262,8 +261,4 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 				: this.versamentoRepository.findRiferimento(idApplicazione, idPendenza);
 	}
 
-	private String operatore(Tracciato tracciato) {
-		return tracciato.getIdOperatore() == null ? null
-				: this.operatoreRepository.findPrincipal(tracciato.getIdOperatore()).orElse(null);
-	}
 }

@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,7 +39,6 @@ import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import it.govpay.tracciati.batch.Costanti;
@@ -48,12 +48,14 @@ import it.govpay.tracciati.batch.dto.TracciatoPendenza;
 import it.govpay.tracciati.batch.entity.FormatoTracciato;
 import it.govpay.tracciati.batch.entity.StatoElaborazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
-import it.govpay.tracciati.batch.entity.Versamento;
 import it.govpay.tracciati.batch.listener.BatchExecutionRecapListener;
 import it.govpay.tracciati.batch.repository.TracciatoRepository;
-import it.govpay.tracciati.batch.repository.VersamentoRepository;
 import it.govpay.tracciati.batch.service.FinalizzazioneTracciatoService;
 import it.govpay.tracciati.batch.service.ProduzioneEsitoService;
+import it.govpay.tracciati.batch.service.OperatoreTracciato;
+import it.govpay.tracciati.batch.stampe.PianificazioneStampe;
+import it.govpay.tracciati.batch.stampe.PianoStampe;
+import it.govpay.tracciati.batch.stampe.RichiestaAvviso;
 import it.govpay.tracciati.batch.stampe.StampaAvvisoService;
 import it.govpay.tracciati.batch.stampe.ZipStampeBuilder;
 import it.govpay.tracciati.batch.stampe.ZipStampeStore;
@@ -209,12 +211,15 @@ public class BatchJobConfiguration {
 
 	@Bean
 	public Step stampaAvvisiStep(ElaborazioneTracciatoContext context, StampaAvvisoService stampaAvvisoService,
-			VersamentoRepository versamentoRepository, SimpleAsyncTaskExecutor stampeTaskExecutor,
-			ZipStampeStore zipStampeStore) {
+			PianificazioneStampe pianificazioneStampe, OperatoreTracciato operatoreTracciato,
+			SimpleAsyncTaskExecutor stampeTaskExecutor, ZipStampeStore zipStampeStore) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.IN_STAMPA
 					&& context.getBeanDati().isStampaAvvisi()) {
-				eseguiStampe(context, stampaAvvisoService, versamentoRepository, stampeTaskExecutor, zipStampeStore);
+				PianoStampe piano = pianificazioneStampe.pianifica(context.getTracciato().getId());
+				String operatore = operatoreTracciato.principal(context.getTracciato());
+				eseguiStampe(context, piano, richiesta -> stampaAvvisoService.stampa(richiesta, operatore),
+						stampeTaskExecutor, zipStampeStore);
 			}
 			return RepeatStatus.FINISHED;
 		};
@@ -224,20 +229,21 @@ public class BatchJobConfiguration {
 
 	/**
 	 * Produce gli avvisi e li aggrega nello ZIP, che viene scritto direttamente sulla colonna
-	 * {@code tracciati.zip_stampe} senza copia in memoria (come nella procedura legacy).
+	 * {@code tracciati.zip_stampe} senza copia in memoria (come nella procedura legacy). Le stampe
+	 * sono contate per pendenza; quelle senza numero avviso sono contate come riuscite.
 	 */
-	private void eseguiStampe(ElaborazioneTracciatoContext context, StampaAvvisoService stampaAvvisoService,
-			VersamentoRepository versamentoRepository, SimpleAsyncTaskExecutor stampeTaskExecutor,
+	private void eseguiStampe(ElaborazioneTracciatoContext context, PianoStampe piano,
+			Function<RichiestaAvviso, RisultatoStampa> stampa, SimpleAsyncTaskExecutor stampeTaskExecutor,
 			ZipStampeStore zipStampeStore) {
 		Tracciato tracciato = context.getTracciato();
 		TracciatoPendenza beanDati = context.getBeanDati();
-		AtomicLong ok = new AtomicLong();
-		AtomicLong ko = new AtomicLong();
+		AtomicLong ok = new AtomicLong(piano.senzaAvviso());
+		AtomicLong ko = new AtomicLong(piano.nonTrovate());
 		AtomicInteger avvisiNelloZip = new AtomicInteger();
 
 		long byteScritti = zipStampeStore.scrivi(tracciato.getId(), destinazione -> {
 			ZipStampeBuilder zipBuilder = new ZipStampeBuilder(destinazione);
-			aggregaStampe(tracciato, zipBuilder, stampaAvvisoService, versamentoRepository, stampeTaskExecutor, ok, ko);
+			aggregaStampe(piano.richieste(), zipBuilder, stampa, stampeTaskExecutor, ok, ko);
 			zipBuilder.chiudi();
 			avvisiNelloZip.set(zipBuilder.getNumeroPdf());
 		});
@@ -252,35 +258,31 @@ public class BatchJobConfiguration {
 	 * Produce i PDF in parallelo (lotti da {@code stampeChunkSize} sul pool stampe) e li aggiunge allo
 	 * ZIP in modo sequenziale (lo ZIP non è thread-safe), come nella procedura legacy.
 	 */
-	private void aggregaStampe(Tracciato tracciato, ZipStampeBuilder zipBuilder,
-			StampaAvvisoService stampaAvvisoService, VersamentoRepository versamentoRepository,
-			SimpleAsyncTaskExecutor stampeTaskExecutor, AtomicLong ok, AtomicLong ko) throws IOException {
+	private void aggregaStampe(List<RichiestaAvviso> richieste, ZipStampeBuilder zipBuilder,
+			Function<RichiestaAvviso, RisultatoStampa> stampa, SimpleAsyncTaskExecutor stampeTaskExecutor,
+			AtomicLong ok, AtomicLong ko) throws IOException {
 		int lotto = this.batchProperties.getStampeChunkSize();
-		int pagina = 0;
-		List<Versamento> versamenti;
-		do {
-			versamenti = versamentoRepository.findVersamentiDaStampare(tracciato.getId(), PageRequest.of(pagina, PAGE_SIZE_STAMPE));
+		for (int inizio = 0; inizio < richieste.size(); inizio += PAGE_SIZE_STAMPE) {
+			List<RichiestaAvviso> pagina = richieste.subList(inizio,
+					Math.min(inizio + PAGE_SIZE_STAMPE, richieste.size()));
 
 			// produzione PDF in parallelo per lotti
 			List<CompletableFuture<List<RisultatoStampa>>> futures = new ArrayList<>();
-			for (int i = 0; i < versamenti.size(); i += lotto) {
-				List<Versamento> sottoInsieme = List.copyOf(versamenti.subList(i, Math.min(i + lotto, versamenti.size())));
-				futures.add(CompletableFuture.supplyAsync(
-						() -> sottoInsieme.stream().map(stampaAvvisoService::stampa).toList(), stampeTaskExecutor));
+			for (int i = 0; i < pagina.size(); i += lotto) {
+				List<RichiestaAvviso> sottoInsieme = List.copyOf(pagina.subList(i, Math.min(i + lotto, pagina.size())));
+				futures.add(CompletableFuture.supplyAsync(() -> sottoInsieme.stream().map(stampa).toList(),
+						stampeTaskExecutor));
 			}
 			// aggregazione sequenziale nello ZIP
+			int posizione = 0;
 			for (CompletableFuture<List<RisultatoStampa>> future : futures) {
 				for (RisultatoStampa risultato : future.join()) {
-					if (risultato.ok()) {
-						ok.incrementAndGet();
-					} else {
-						ko.incrementAndGet();
-					}
+					int pendenze = pagina.get(posizione++).pendenze();
+					(risultato.ok() ? ok : ko).addAndGet(pendenze);
 					zipBuilder.aggiungi(risultato);
 				}
 			}
-			pagina++;
-		} while (versamenti.size() == PAGE_SIZE_STAMPE);
+		}
 	}
 
 	// ── Step 5: finalizzazione (COMPLETATO dopo la stampa) ───────────────────

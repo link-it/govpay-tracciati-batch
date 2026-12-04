@@ -23,7 +23,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -58,27 +57,37 @@ public interface VersamentoRepository extends JpaRepository<Versamento, Long> {
 			@Param("codici") Collection<String> codici);
 
 	/**
-	 * Dati di una pendenza per il file di esito: numero avviso, codice del tipo pendenza, id e
-	 * codice del documento, poi tipo, identificativo, anagrafica, indirizzo, civico, cap,
+	 * Dati di una pendenza per il file di esito: numero avviso, codice del tipo pendenza, id
+	 * del documento, poi tipo, identificativo, anagrafica, indirizzo, civico, cap,
 	 * localita, provincia, nazione, email e cellulare del debitore.
 	 */
-	@Query(value = "SELECT v.numero_avviso, t.cod_tipo_versamento, d.id, d.cod_documento, b.tipo, "
+	@Query(value = "SELECT v.numero_avviso, t.cod_tipo_versamento, p.id_documento, b.tipo, "
 			+ "b.identificativo, b.anagrafica, b.indirizzo, b.civico, b.cap, b.localita, b.provincia, "
 			+ "b.nazione, b.email, b.cellulare FROM versamenti v "
 			+ "LEFT JOIN tipi_versamento t ON t.id = v.id_tipo_versamento "
 			+ "LEFT JOIN opzioni_pagamento o ON o.id = v.id_opzione_pagamento "
 			+ "LEFT JOIN pd_debitori p ON p.id = o.id_pd_debitore "
 			+ "LEFT JOIN debitori b ON b.id = p.id_debitore "
-			+ "LEFT JOIN documenti d ON d.id = p.id_documento "
 			+ "WHERE v.id_applicazione = :idApplicazione AND v.cod_versamento_ente = :codice", nativeQuery = true)
 	List<Object[]> findDatiEsito(@Param("idApplicazione") Long idApplicazione, @Param("codice") String codice);
 
 	/**
-	 * Posizioni debitorie di un tracciato per cui produrre l'avviso: quelle con numero avviso,
-	 * collegate al tracciato tramite le operazioni di inserimento ({@code operazioni.id_versamento}).
+	 * Inserimenti eseguiti di un tracciato, in ordine di linea: linea, id della pendenza,
+	 * idA2A, idPendenza, numero avviso, dominio, codice del documento, identificativo del
+	 * debitore, numero rata, proprieta della pendenza e richiesta dell'operazione.
 	 */
-	@Query("SELECT v FROM Versamento v WHERE v.numeroAvviso IS NOT NULL AND v.id IN "
-			+ "(SELECT o.idVersamento FROM Operazione o WHERE o.idTracciato = :idTracciato AND o.idVersamento IS NOT NULL "
-			+ "AND o.tipoOperazione = it.govpay.tracciati.batch.entity.TipoOperazione.ADD)")
-	List<Versamento> findVersamentiDaStampare(@Param("idTracciato") Long idTracciato, Pageable pageable);
+	@Query(value = "SELECT o.linea_elaborazione, v.id, a.cod_applicazione, v.cod_versamento_ente, "
+			+ "v.numero_avviso, m.cod_dominio, d.cod_documento, b.identificativo, v.numero_rata, v.proprieta, "
+			+ "o.dati_richiesta "
+			+ "FROM operazioni o "
+			+ "LEFT JOIN versamenti v ON v.id = o.id_versamento "
+			+ "LEFT JOIN applicazioni a ON a.id = v.id_applicazione "
+			+ "LEFT JOIN domini m ON m.id = v.id_dominio "
+			+ "LEFT JOIN opzioni_pagamento z ON z.id = v.id_opzione_pagamento "
+			+ "LEFT JOIN pd_debitori p ON p.id = z.id_pd_debitore "
+			+ "LEFT JOIN debitori b ON b.id = p.id_debitore "
+			+ "LEFT JOIN documenti d ON d.id = p.id_documento "
+			+ "WHERE o.id_tracciato = :idTracciato AND o.tipo_operazione = 'ADD' AND o.stato = 'ESEGUITO_OK' "
+			+ "ORDER BY o.linea_elaborazione", nativeQuery = true)
+	List<Object[]> findAvvisiTracciato(@Param("idTracciato") Long idTracciato);
 }
