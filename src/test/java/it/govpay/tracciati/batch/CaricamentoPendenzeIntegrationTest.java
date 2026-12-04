@@ -72,6 +72,7 @@ import it.govpay.tracciati.batch.repository.TracciatoRepository;
 import it.govpay.tracciati.batch.repository.VersamentoRepository;
 import jakarta.persistence.EntityManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -178,6 +179,13 @@ class CaricamentoPendenzeIntegrationTest {
 		this.jdbc.execute("ALTER TABLE operazioni ALTER COLUMN dati_richiesta SET DATA TYPE VARBINARY(100000)");
 		this.jdbc.execute("ALTER TABLE operazioni ALTER COLUMN dati_risposta SET DATA TYPE VARBINARY(100000)");
 		this.jdbc.execute("SET REFERENTIAL_INTEGRITY FALSE");
+		// tabelle e colonna del modello delle posizioni debitorie non mappate dalle entity del batch
+		this.jdbc.execute("ALTER TABLE versamenti ADD COLUMN IF NOT EXISTS id_opzione_pagamento BIGINT");
+		this.jdbc.execute("CREATE TABLE IF NOT EXISTS pd_debitori (id BIGINT PRIMARY KEY, id_documento BIGINT)");
+		this.jdbc.execute("CREATE TABLE IF NOT EXISTS opzioni_pagamento (id BIGINT PRIMARY KEY, id_pd_debitore BIGINT)");
+		this.jdbc.execute("DELETE FROM opzioni_pagamento");
+		this.jdbc.execute("DELETE FROM pd_debitori");
+		this.jdbc.execute("DELETE FROM documenti");
 		this.operazioneRepository.deleteAll();
 		this.tracciatoRepository.deleteAll();
 		this.versamentoRepository.deleteAll();
@@ -204,7 +212,9 @@ class CaricamentoPendenzeIntegrationTest {
 				return new Risposta(403, "{\"status\":403,\"title\":\"Forbidden\",\"detail\":\"dominio non autorizzato\"}");
 			}
 			return c.metodo().equals("PUT")
-					? new Risposta(201, "{\"idDominio\":\"" + DOMINIO + "\",\"numeroAvviso\":\"301000000000000001\"}")
+					? new Risposta(201, "{\"idDominio\":\"" + DOMINIO + "\",\"numeroAvviso\":\"301000000000000001\","
+							+ "\"stato\":\"NON_ESEGUITA\",\"importo\":12345678.90,\"dataScadenza\":\"2026-12-31\","
+							+ "\"descrizione\":\"causale\",\"qrcode\":\"QR\",\"barcode\":\"BAR\",\"pdf\":\"UERG\"}")
 					: new Risposta(200, "");
 		};
 		Tracciato tracciato = tracciato("{\"idTracciato\":\"T\",\"idDominio\":\"" + DOMINIO + "\",\"inserimenti\":["
@@ -218,13 +228,14 @@ class CaricamentoPendenzeIntegrationTest {
 
 		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
 
-		assertEquals(3, CHIAMATE.size());
-		assertEquals(List.of("PUT", "PUT", "PATCH"), CHIAMATE.stream().map(Chiamata::metodo).toList());
+		assertEquals(4, CHIAMATE.size());
+		assertEquals(List.of("PUT", "PUT", "PATCH", "PATCH"), CHIAMATE.stream().map(Chiamata::metodo).toList());
 		Chiamata put = chiamata("/v2/pendenze/APP/NUOVA");
 		assertEquals("Basic " + Base64.getEncoder().encodeToString("batch:segreta".getBytes()), put.autorizzazione());
 		assertEquals("mario.rossi", put.operatore());
 		assertEquals(this.objectMapper.readTree("{\"importo\":10.50,\"dataScadenza\":\"2026-12-31\",\"idDominio\":\""
-				+ DOMINIO + "\"}"), this.objectMapper.readTree(put.corpo()));
+				+ DOMINIO + "\",\"soggettoPagatore\":{\"tipo\":\"F\",\"identificativo\":\"ANONIMO\","
+				+ "\"anagrafica\":\"ANONIMO\"}}"), this.objectMapper.readTree(put.corpo()));
 		assertTrue(put.corpo().contains("10.5"));
 		assertEquals("application/json", put.tipoContenuto());
 		Chiamata patch = chiamata("/v2/pendenze/APP/DA-ANNULLARE");
@@ -241,6 +252,27 @@ class CaricamentoPendenzeIntegrationTest {
 		assertEquals("dominio non autorizzato", operazioni.get(1).getDettaglioEsito());
 		assertTrue(operazioni.get(5).getDettaglioEsito().contains("non appartiene al dominio"));
 
+		String file = new String(ricarica(tracciato).getRawEsito(), StandardCharsets.UTF_8);
+		assertTrue(file.contains("\"importo\":12345678.90"), file);
+		JsonNode esito = this.objectMapper.readTree(file);
+		assertEquals(this.objectMapper.readTree("{\"idA2A\":\"APP\",\"idPendenza\":\"NUOVA\",\"tipoOperazione\":\"ADD\","
+				+ "\"stato\":\"ESEGUITO\",\"esito\":\"ADD_OK\",\"numero\":1,\"dati\":{\"stato\":\"Non pagato\","
+				+ "\"importo\":12345678.90,\"idDominio\":\"" + DOMINIO + "\",\"numeroAvviso\":\"301000000000000001\","
+				+ "\"dataScadenza\":\"2026-12-31\",\"descrizione\":\"causale\",\"qrcode\":\"QR\",\"barcode\":\"BAR\"}}"),
+				esito.path("inserimenti").get(0));
+		assertEquals(this.objectMapper.readTree("{\"idA2A\":\"APP\",\"idPendenza\":\"RIFIUTATA\","
+				+ "\"tipoOperazione\":\"ADD\",\"stato\":\"SCARTATO\",\"esito\":\"ADD_KO\","
+				+ "\"descrizioneEsito\":\"dominio non autorizzato\",\"numero\":2,\"dati\":{\"categoria\":\"AUTORIZZAZIONE\","
+				+ "\"codice\":\"403000\",\"descrizione\":\"Operazione non autorizzata\","
+				+ "\"dettaglio\":\"dominio non autorizzato\"}}"), esito.path("inserimenti").get(1));
+		assertEquals("400000", esito.path("inserimenti").get(2).path("dati").path("codice").asString());
+		assertEquals(this.objectMapper.readTree("{\"idA2A\":\"APP\",\"idPendenza\":\"DA-ANNULLARE\","
+				+ "\"tipoOperazione\":\"DEL\",\"stato\":\"ESEGUITO\",\"esito\":\"DEL_OK\",\"descrizioneEsito\":"
+				+ "\"Versamento [CodApplicazione:APP Id:DA-ANNULLARE] eliminato con successo\",\"numero\":4}"),
+				esito.path("annullamenti").get(0));
+		assertEquals("DEL_OK", esito.path("annullamenti").get(1).path("esito").asString());
+		assertEquals("DEL_KO", esito.path("annullamenti").get(2).path("esito").asString());
+
 		// le pendenze annullate non sono avvisi da stampare
 		assertTrue(this.versamentoRepository.findVersamentiDaStampare(tracciato.getId(), PageRequest.of(0, 10)).isEmpty());
 
@@ -251,6 +283,56 @@ class CaricamentoPendenzeIntegrationTest {
 		assertEquals(2, beanDati.getNumDelOk());
 		assertEquals(1, beanDati.getNumDelKo());
 		assertEquals(StatoElaborazione.COMPLETATO, ricarica(tracciato).getStato());
+	}
+
+	@Test
+	void annullamentoDiPendenzaGiaAnnullataConLEsitoDiPendenzeApi() throws Exception {
+		pendenzaEsistente("GIA-ANNULLATA", 3L, "ANNULLATO");
+		comportamento = c -> new Risposta(403, "{\"status\":403,\"detail\":\"applicazione non autorizzata\"}");
+		Tracciato tracciato = tracciato("{\"idTracciato\":\"T\",\"annullamenti\":["
+				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"GIA-ANNULLATA\",\"motivoAnnullamento\":\"x\"}]}");
+
+		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
+
+		assertEquals(List.of("PATCH"), CHIAMATE.stream().map(Chiamata::metodo).toList());
+		assertEquals(List.of(StatoOperazione.ESEGUITO_KO),
+				operazioni(tracciato).stream().map(Operazione::getStato).toList());
+		assertEquals("applicazione non autorizzata", operazioni(tracciato).get(0).getDettaglioEsito());
+	}
+
+	@Test
+	void documentiDellePosizioniGiaPresenti() {
+		pendenzaEsistente("P1", 3L, "NON_ESEGUITO");
+		pendenzaEsistente("P2", 3L, "NON_ESEGUITO");
+		pendenzaEsistente("SENZA", 3L, "NON_ESEGUITO");
+		this.jdbc.update("INSERT INTO documenti (id, cod_documento, descrizione, id_applicazione, id_dominio) "
+				+ "VALUES (1, 'DOC', 'd', 7, 3)");
+		this.jdbc.update("INSERT INTO pd_debitori (id, id_documento) VALUES (1, 1)");
+		this.jdbc.update("INSERT INTO opzioni_pagamento (id, id_pd_debitore) VALUES (1, 1)");
+		this.jdbc.update("UPDATE versamenti SET id_opzione_pagamento = 1 WHERE cod_versamento_ente IN ('P1', 'P2')");
+
+		List<String> trovati = this.versamentoRepository.findDocumenti(7L, List.of("P1", "P2", "SENZA", "ASSENTE"))
+				.stream().map(r -> r[0] + "=" + r[1]).sorted().toList();
+
+		assertEquals(List.of("P1=DOC", "P2=DOC"), trovati);
+	}
+
+	@Test
+	void tipoPendenzaRicavatoDallaVoceConRipiegoSeNonCensito() throws Exception {
+		this.jdbc.execute("DELETE FROM tipi_versamento");
+		this.jdbc.update("INSERT INTO tipi_versamento (id, cod_tipo_versamento, descrizione, abilitato) "
+				+ "VALUES (1, 'IMU', 'IMU', true)");
+		Tracciato tracciato = tracciato("{\"idTracciato\":\"T\",\"idDominio\":\"" + DOMINIO + "\",\"inserimenti\":["
+				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"CENSITO\",\"voci\":[{\"codEntrata\":\"IMU\"}]},"
+				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"NON-CENSITO\",\"voci\":[{\"codEntrata\":\"TARI\"}]}]}");
+
+		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
+
+		assertEquals("IMU", this.objectMapper.readTree(chiamata("/v2/pendenze/APP/CENSITO").corpo())
+				.path("idTipoPendenza").asString());
+		assertEquals("LIBERO", this.objectMapper.readTree(chiamata("/v2/pendenze/APP/NON-CENSITO").corpo())
+				.path("idTipoPendenza").asString());
+		assertEquals(2, operazioni(tracciato).size());
 	}
 
 	@Test
@@ -292,6 +374,28 @@ class CaricamentoPendenzeIntegrationTest {
 	}
 
 	@Test
+	void rifiutoConCodiceDiEsitoRiportatoNellaRiga() throws Exception {
+		comportamento = c -> {
+			int stato = c.path().endsWith("/P1") ? 403 : 500;
+			String codice = c.path().endsWith("/P1") ? "VER_022" : "VER_028";
+			return new Risposta(stato, "{\"status\":" + stato + ",\"detail\":\"motivo\",\"codice\":\"" + codice
+					+ "\",\"categoria\":\"RICHIESTA\",\"descrizione\":\"Richiesta non valida\"}");
+		};
+		Tracciato tracciato = tracciato("{\"idTracciato\":\"T\",\"inserimenti\":["
+				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P1\"},{\"idA2A\":\"APP\",\"idPendenza\":\"P2\"}]}");
+
+		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());
+
+		assertEquals(List.of("VER_022: motivo", "VER_028: motivo"),
+				operazioni(tracciato).stream().map(Operazione::getDettaglioEsito).toList());
+		JsonNode esito = this.objectMapper.readTree(ricarica(tracciato).getRawEsito()).path("inserimenti").get(0);
+		assertEquals("VER_022", esito.path("esito").asString());
+		assertEquals("VER_022: motivo", esito.path("descrizioneEsito").asString());
+		assertEquals(this.objectMapper.readTree("{\"categoria\":\"RICHIESTA\",\"codice\":\"VER_022\","
+				+ "\"descrizione\":\"Richiesta non valida\",\"dettaglio\":\"motivo\"}"), esito.path("dati"));
+	}
+
+	@Test
 	void rigaInterrottaNonEEseguitaDiNuovo() throws Exception {
 		Tracciato tracciato = tracciato("{\"idTracciato\":\"T\",\"inserimenti\":["
 				+ "{\"idA2A\":\"APP\",\"idPendenza\":\"P1\"},{\"idA2A\":\"APP\",\"idPendenza\":\"P2\"}]}");
@@ -301,6 +405,7 @@ class CaricamentoPendenzeIntegrationTest {
 				.tipoOperazione(TipoOperazione.ADD)
 				.stato(StatoOperazione.ESEGUITO_KO)
 				.dettaglioEsito("Esito non noto, l'operazione potrebbe essere stata eseguita: elaborazione interrotta")
+				.datiRisposta("{\"stato\":\"SCARTATO\",\"numero\":1}".getBytes(StandardCharsets.UTF_8))
 				.build());
 
 		assertEquals(BatchStatus.COMPLETED, esegui().getStatus());

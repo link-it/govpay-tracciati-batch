@@ -37,11 +37,14 @@ import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
+import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 
 /**
  * Produzione dell'esito dell'elaborazione di un tracciato, a partire dalle {@link Operazione}
- * registrate. Formato JSON ({@link EsitoTracciatoPendenze}) o CSV (template FreeMarker di risposta).
+ * registrate. Formato JSON ({@link EsitoTracciatoPendenze}, con l'esito registrato in
+ * {@code dati_risposta}) o CSV (template FreeMarker di risposta).
  * Imposta {@code raw_esito} e {@code file_name_esito} sul tracciato.
  *
  * <p>Nota (enrichment): l'esito CSV espone al template le variabili disponibili dalle operazioni
@@ -95,7 +98,7 @@ public class ProduzioneEsitoService {
 		List<EsitoOperazionePendenza> inserimenti = new ArrayList<>();
 		List<EsitoOperazionePendenza> annullamenti = new ArrayList<>();
 		forEachOperazione(tracciato.getId(), op -> {
-			EsitoOperazionePendenza e = toEsitoOperazione(op);
+			EsitoOperazionePendenza e = leggiEsito(op);
 			if (op.getTipoOperazione() == TipoOperazione.DEL) {
 				annullamenti.add(e);
 			} else if (op.getTipoOperazione() == TipoOperazione.ADD) {
@@ -104,7 +107,9 @@ public class ProduzioneEsitoService {
 		});
 		esito.setInserimenti(inserimenti);
 		esito.setAnnullamenti(annullamenti);
-		return this.objectMapper.writeValueAsString(esito).getBytes(StandardCharsets.UTF_8);
+		return this.objectMapper.writer()
+				.with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+				.writeValueAsBytes(esito);
 	}
 
 	private byte[] esitoCsv(Tracciato tracciato, EsitoCsvTemplate templateCsv) {
@@ -138,15 +143,10 @@ public class ProduzioneEsitoService {
 		return sb.toString().getBytes(StandardCharsets.UTF_8);
 	}
 
-	private EsitoOperazionePendenza toEsitoOperazione(Operazione op) {
-		return EsitoOperazionePendenza.builder()
-				.numero(op.getLineaElaborazione())
-				.tipoOperazione(op.getTipoOperazione() != null ? op.getTipoOperazione().name() : null)
-				.stato(op.getStato() != null ? op.getStato().name() : null)
-				.descrizioneEsito(op.getDettaglioEsito())
-				.codVersamentoEnte(op.getCodVersamentoEnte())
-				.iuv(op.getIuv())
-				.build();
+	private EsitoOperazionePendenza leggiEsito(Operazione op) {
+		return this.objectMapper.readerFor(EsitoOperazionePendenza.class)
+				.with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+				.readValue(op.getDatiRisposta());
 	}
 
 	private void forEachOperazione(Long idTracciato, Consumer<Operazione> consumer) {

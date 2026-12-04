@@ -39,6 +39,7 @@ import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.service.CaricamentoService;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Esegue le righe di un tracciato: prima tutti gli inserimenti, poi gli annullamenti. Le righe
@@ -53,11 +54,16 @@ public class EsecuzioneCaricamento {
 
 	private final CaricamentoItemProcessor processor;
 	private final CaricamentoService caricamentoService;
+	private final ObjectMapper objectMapper;
 	private final OperazioneRepository operazioneRepository;
 	private final BatchProperties batchProperties;
+	private final DocumentiSalvati documentiSalvati;
 
 	public EsecuzioneCaricamento(CaricamentoItemProcessor processor, CaricamentoService caricamentoService,
-			OperazioneRepository operazioneRepository, BatchProperties batchProperties) {
+			OperazioneRepository operazioneRepository, BatchProperties batchProperties, ObjectMapper objectMapper,
+			DocumentiSalvati documentiSalvati) {
+		this.documentiSalvati = documentiSalvati;
+		this.objectMapper = objectMapper;
 		this.processor = processor;
 		this.caricamentoService = caricamentoService;
 		this.operazioneRepository = operazioneRepository;
@@ -66,7 +72,8 @@ public class EsecuzioneCaricamento {
 
 	public void esegui(Tracciato tracciato, TracciatoPendenza beanDati, List<RigaTracciato> righe,
 			AsyncTaskExecutor executor) {
-		CaricamentoItemWriter writer = new CaricamentoItemWriter(this.caricamentoService, this.operazioneRepository);
+		CaricamentoItemWriter writer = new CaricamentoItemWriter(this.caricamentoService, this.operazioneRepository,
+				this.objectMapper);
 		writer.bind(tracciato);
 		Set<Long> elaborate = this.operazioneRepository.findLineeElaborate(tracciato.getId());
 
@@ -74,7 +81,7 @@ public class EsecuzioneCaricamento {
 			List<RigaTracciato> daElaborare = righe.stream()
 					.filter(riga -> riga.getTipoOperazione() == tipo && !elaborate.contains(riga.getLinea()))
 					.toList();
-			eseguiInParallelo(SequenzeRighe.di(daElaborare), writer, executor);
+			eseguiInParallelo(SequenzeRighe.di(daElaborare, this.documentiSalvati.di(daElaborare)), writer, executor);
 		}
 
 		aggiornaContatori(tracciato.getId(), beanDati);

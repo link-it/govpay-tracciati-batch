@@ -26,12 +26,12 @@ import java.util.List;
 import java.util.Map;
 
 import it.govpay.tracciati.batch.dto.RigaTracciato;
-import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Raggruppa le righe che vanno eseguite una dopo l'altra: quelle della stessa pendenza
- * ({@code idA2A}, {@code idPendenza}) e quelle dello stesso documento ({@code idA2A},
- * {@code documento.identificativo}), anche indirettamente. Ogni sequenza mantiene l'ordine del
+ * ({@code idA2A}, {@code idPendenza}) e quelle dello stesso documento, anche indirettamente. Il
+ * documento di una riga e' quello indicato in {@code documento.identificativo} e quello della
+ * posizione debitoria in cui la pendenza e' gia' presente. Ogni sequenza mantiene l'ordine del
  * file; sequenze diverse sono indipendenti.
  */
 final class SequenzeRighe {
@@ -39,12 +39,13 @@ final class SequenzeRighe {
 	private SequenzeRighe() {
 	}
 
-	static List<List<RigaTracciato>> di(List<RigaTracciato> righe) {
+	static List<List<RigaTracciato>> di(List<RigaTracciato> righe,
+			Map<ChiavePendenza, String> documentiSalvati) {
 		int[] radici = new int[righe.size()];
 		Map<List<String>, Integer> primaRiga = new HashMap<>();
 		for (int i = 0; i < righe.size(); i++) {
 			radici[i] = i;
-			for (List<String> chiave : chiavi(righe.get(i))) {
+			for (List<String> chiave : chiavi(righe.get(i), documentiSalvati)) {
 				Integer altra = primaRiga.putIfAbsent(chiave, i);
 				if (altra != null) {
 					radici[radice(radici, i)] = radice(radici, altra);
@@ -66,19 +67,22 @@ final class SequenzeRighe {
 		return i;
 	}
 
-	private static List<List<String>> chiavi(RigaTracciato riga) {
+	private static List<List<String>> chiavi(RigaTracciato riga, Map<ChiavePendenza, String> documentiSalvati) {
 		List<List<String>> chiavi = new ArrayList<>();
-		ObjectNode pendenza = riga.getPendenza();
-		if (pendenza != null) {
-			String idA2A = pendenza.path("idA2A").asString("");
-			chiavi.add(List.of("P", idA2A, pendenza.path("idPendenza").asString("")));
-			String documento = pendenza.path("documento").path("identificativo").asString("");
+		if (riga.getPendenza() == null && riga.getAnnullamento() == null) {
+			return chiavi;
+		}
+		ChiavePendenza chiave = ChiavePendenza.di(riga);
+		chiavi.add(List.of("P", chiave.idA2A(), chiave.idPendenza()));
+		if (riga.getPendenza() != null) {
+			String documento = riga.getPendenza().path("documento").path("identificativo").asString("");
 			if (!documento.isEmpty()) {
-				chiavi.add(List.of("D", idA2A, documento));
+				chiavi.add(List.of("D", chiave.idA2A(), documento));
 			}
-		} else if (riga.getAnnullamento() != null) {
-			chiavi.add(List.of("P", String.valueOf(riga.getAnnullamento().getIdA2A()),
-					String.valueOf(riga.getAnnullamento().getIdPendenza())));
+		}
+		String salvato = documentiSalvati.get(chiave);
+		if (salvato != null) {
+			chiavi.add(List.of("D", chiave.idA2A(), salvato));
 		}
 		return chiavi;
 	}

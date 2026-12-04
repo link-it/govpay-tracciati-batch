@@ -22,9 +22,11 @@ package it.govpay.tracciati.batch.step.caricamento;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import it.govpay.tracciati.batch.dto.AnnullamentoPendenza;
 import it.govpay.tracciati.batch.dto.RigaTracciato;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import tools.jackson.databind.json.JsonMapper;
@@ -44,7 +46,7 @@ class SequenzeRigheTest {
 				riga(6, "B", "P1", "DOC"),
 				riga(7, "A", "P2", null));
 
-		List<List<Long>> sequenze = SequenzeRighe.di(righe).stream()
+		List<List<Long>> sequenze = SequenzeRighe.di(righe, Map.of()).stream()
 				.map(s -> s.stream().map(RigaTracciato::getLinea).toList())
 				.toList();
 
@@ -58,7 +60,33 @@ class SequenzeRigheTest {
 				riga(2, "A", "P2", "Y"),
 				riga(3, "A", "P1", "Y"));
 
-		assertEquals(1, SequenzeRighe.di(righe).size());
+		assertEquals(1, SequenzeRighe.di(righe, Map.of()).size());
+	}
+
+	@Test
+	void ilDocumentoDellaPosizioneGiaPresenteUnisceLeRighe() {
+		AnnullamentoPendenza annullamento = new AnnullamentoPendenza();
+		annullamento.setIdA2A("A");
+		annullamento.setIdPendenza("P3");
+		RigaTracciato annulla = new RigaTracciato();
+		annulla.setLinea(4L);
+		annulla.setTipoOperazione(TipoOperazione.DEL);
+		annulla.setAnnullamento(annullamento);
+		List<RigaTracciato> righe = List.of(
+				riga(1, "A", "P1", null),
+				riga(2, "A", "P2", null),
+				riga(3, "A", "NUOVA", "DOC"),
+				annulla,
+				riga(5, "B", "P1", null));
+
+		List<List<Long>> sequenze = SequenzeRighe.di(righe, Map.of(
+				new ChiavePendenza("A", "P1"), "DOC",
+				new ChiavePendenza("A", "P2"), "DOC",
+				new ChiavePendenza("A", "P3"), "DOC")).stream()
+				.map(s -> s.stream().map(RigaTracciato::getLinea).toList())
+				.toList();
+
+		assertEquals(List.of(List.of(1L, 2L, 3L, 4L), List.of(5L)), sequenze);
 	}
 
 	private RigaTracciato riga(long linea, String idA2A, String idPendenza, String documento) {

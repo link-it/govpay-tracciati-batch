@@ -21,6 +21,7 @@ package it.govpay.tracciati.batch.service;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -28,6 +29,7 @@ import org.springframework.stereotype.Service;
 
 import it.govpay.tracciati.batch.dto.AnnullamentoPendenza;
 import it.govpay.tracciati.batch.dto.EsitoCaricamento;
+import it.govpay.tracciati.batch.dto.FaultEsito;
 import it.govpay.tracciati.batch.entity.StatoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.pendenze.PendenzeApiClient;
@@ -38,6 +40,7 @@ import it.govpay.tracciati.batch.repository.OperatoreRepository;
 import it.govpay.tracciati.batch.repository.RiferimentoVersamento;
 import it.govpay.tracciati.batch.repository.VersamentoRepository;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -52,10 +55,16 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 	/** Campi della riga che non fanno parte del corpo della richiesta v2. */
 	private static final List<String> CAMPI_NON_INVIATI = List.of("idA2A", "idPendenza", "nome", "dataCaricamento");
 
-	private static final String STATO_ANNULLATO = "ANNULLATO";
-
 	/** Risposte il cui motivo e' riportato cosi' com'e' nell'esito. */
 	private static final Set<Integer> RIFIUTI = Set.of(400, 403, 404, 409, 422);
+
+	/** Campi dell'avviso riportati nell'esito di un inserimento riuscito, nell'ordine dell'esito. */
+	private static final List<String> CAMPI_AVVISO = List.of("stato", "importo", "idDominio", "numeroAvviso",
+			"dataValidita", "dataScadenza", "descrizione", "tassonomiaAvviso", "qrcode", "barcode",
+			"numeroDocumento");
+
+	private static final Map<String, String> STATI_AVVISO = Map.of("NON_ESEGUITA", "Non pagato",
+			"SCADUTA", "Scaduto", "ANNULLATA", "Annullato", "DUPLICATA", "Pagato");
 
 	private final PendenzeApiClient client;
 	private final ObjectMapper objectMapper;
@@ -63,16 +72,19 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 	private final DominioAnagraficaRepository dominioRepository;
 	private final VersamentoRepository versamentoRepository;
 	private final OperatoreRepository operatoreRepository;
+	private final CompletamentoPendenza completamento;
 
 	public CaricamentoServicePendenzeApi(PendenzeApiClient client, ObjectMapper objectMapper,
 			ApplicazioneAnagraficaRepository applicazioneRepository, DominioAnagraficaRepository dominioRepository,
-			VersamentoRepository versamentoRepository, OperatoreRepository operatoreRepository) {
+			VersamentoRepository versamentoRepository, OperatoreRepository operatoreRepository,
+			CompletamentoPendenza completamento) {
 		this.client = client;
 		this.objectMapper = objectMapper;
 		this.applicazioneRepository = applicazioneRepository;
 		this.dominioRepository = dominioRepository;
 		this.versamentoRepository = versamentoRepository;
 		this.operatoreRepository = operatoreRepository;
+		this.completamento = completamento;
 	}
 
 	@Override
@@ -81,6 +93,7 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 		String idPendenza = pendenza.path("idPendenza").asString();
 		ObjectNode corpo = pendenza.deepCopy();
 		corpo.remove(CAMPI_NON_INVIATI);
+		this.completamento.completa(corpo);
 
 		RispostaPendenze risposta = this.client.put(idA2A, idPendenza, corpo, operatore(tracciato));
 
@@ -89,14 +102,15 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 			return rifiuto(risposta, idApplicazione, idPendenza);
 		}
 		Optional<RiferimentoVersamento> versamento = riferimento(idApplicazione, idPendenza);
+		Optional<JsonNode> corpoRisposta = leggi(risposta.body());
 		return EsitoCaricamento.builder()
 				.stato(StatoOperazione.ESEGUITO_OK)
 				.codVersamentoEnte(idPendenza)
 				.idApplicazione(idApplicazione)
 				.idVersamento(versamento.map(RiferimentoVersamento::id).orElse(null))
 				.iuv(versamento.map(RiferimentoVersamento::iuvVersamento).orElse(null))
-				.numeroAvviso(leggi(risposta.body()).map(n -> testo(n, "numeroAvviso")).orElse(null))
-				.datiRisposta(risposta.body())
+				.numeroAvviso(corpoRisposta.map(n -> testo(n, "numeroAvviso")).orElse(null))
+				.dati(corpoRisposta.map(this::avviso).orElse(null))
 				.build();
 	}
 
@@ -110,11 +124,9 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 		if (versamento.isPresent()) {
 			Long idDominio = this.dominioRepository.findId(tracciato.getCodDominio()).orElse(null);
 			if (!versamento.get().idDominio().equals(idDominio)) {
-				return ko("La pendenza non appartiene al dominio del tracciato [" + tracciato.getCodDominio() + "]",
+				return identificato(EsitoCaricamento.ko(FaultEsito.richiestaNonValida(
+						"La pendenza non appartiene al dominio del tracciato [" + tracciato.getCodDominio() + "]")),
 						idApplicazione, idPendenza);
-			}
-			if (STATO_ANNULLATO.equals(versamento.get().statoVersamento())) {
-				return annullata(idApplicazione, versamento.get(), idPendenza, null);
 			}
 		}
 
@@ -128,7 +140,7 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 		if (!risposta.ok()) {
 			return rifiuto(risposta, idApplicazione, idPendenza);
 		}
-		return annullata(idApplicazione, versamento.orElse(null), idPendenza, risposta.body());
+		return annullata(idA2A, idApplicazione, versamento.orElse(null), idPendenza);
 	}
 
 	private ObjectNode sostituzione(String path, String valore) {
@@ -139,29 +151,46 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 		return operazione;
 	}
 
-	private static EsitoCaricamento annullata(Long idApplicazione, RiferimentoVersamento versamento,
-			String idPendenza, byte[] datiRisposta) {
+	private static EsitoCaricamento annullata(String idA2A, Long idApplicazione, RiferimentoVersamento versamento,
+			String idPendenza) {
 		return EsitoCaricamento.builder()
 				.stato(StatoOperazione.ESEGUITO_OK)
+				.dettaglioEsito("Versamento [CodApplicazione:" + idA2A + " Id:" + idPendenza
+						+ "] eliminato con successo")
 				.codVersamentoEnte(idPendenza)
 				.idApplicazione(idApplicazione)
 				.idVersamento(versamento == null ? null : versamento.id())
 				.iuv(versamento == null ? null : versamento.iuvVersamento())
-				.datiRisposta(datiRisposta)
 				.build();
 	}
 
+	/**
+	 * Esito di una risposta non positiva: con il codice di esito se indicato da pendenze-api,
+	 * altrimenti con quello generico della classe di errore.
+	 */
 	private EsitoCaricamento rifiuto(RispostaPendenze risposta, Long idApplicazione, String idPendenza) {
-		EsitoCaricamento esito = ko(dettaglioNegativo(risposta), idApplicazione, idPendenza);
-		esito.setDatiRisposta(risposta.body());
-		return esito;
+		Optional<JsonNode> problema = leggi(risposta.body());
+		Optional<String> motivo = problema.map(CaricamentoServicePendenzeApi::descrizione).filter(d -> !d.isBlank());
+		String codice = problema.map(n -> testo(n, "codice")).orElse(null);
+		EsitoCaricamento esito;
+		if (codice != null) {
+			JsonNode n = problema.get();
+			esito = EsitoCaricamento.ko(codice, new FaultEsito(testo(n, "categoria"), codice, testo(n, "descrizione"),
+					motivo.orElse("Richiesta rifiutata da govpay-pendenze-api (HTTP " + risposta.stato() + ")")));
+		} else {
+			esito = EsitoCaricamento.ko(fault(risposta.stato(), dettaglioNegativo(risposta.stato(), motivo)));
+		}
+		return identificato(esito, idApplicazione, idPendenza);
 	}
 
-	private String dettaglioNegativo(RispostaPendenze risposta) {
-		Optional<String> motivo = leggi(risposta.body())
-				.map(CaricamentoServicePendenzeApi::descrizione)
-				.filter(d -> !d.isBlank());
-		int stato = risposta.stato();
+	private static FaultEsito fault(int stato, String dettaglio) {
+		if (!RIFIUTI.contains(stato)) {
+			return FaultEsito.erroreInterno(dettaglio);
+		}
+		return stato == 403 ? FaultEsito.nonAutorizzato(dettaglio) : FaultEsito.richiestaNonValida(dettaglio);
+	}
+
+	private static String dettaglioNegativo(int stato, Optional<String> motivo) {
 		if (RIFIUTI.contains(stato)) {
 			return motivo.orElse("Richiesta rifiutata da govpay-pendenze-api (HTTP " + stato + ")");
 		}
@@ -170,11 +199,30 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 		return stato >= 500 ? "Esito incerto, l'operazione potrebbe essere stata eseguita: " + dettaglio : dettaglio;
 	}
 
-	private static EsitoCaricamento ko(String dettaglio, Long idApplicazione, String idPendenza) {
-		EsitoCaricamento esito = EsitoCaricamento.ko(dettaglio);
+	private static EsitoCaricamento identificato(EsitoCaricamento esito, Long idApplicazione, String idPendenza) {
 		esito.setIdApplicazione(idApplicazione);
 		esito.setCodVersamentoEnte(idPendenza);
 		return esito;
+	}
+
+	/** Dati dell'avviso presenti nella risposta di un inserimento. */
+	private ObjectNode avviso(JsonNode risposta) {
+		ObjectNode avviso = this.objectMapper.createObjectNode();
+		for (String campo : CAMPI_AVVISO) {
+			JsonNode valore = risposta.path(campo);
+			if (valore.isMissingNode() || valore.isNull()) {
+				continue;
+			}
+			if (campo.equals("stato")) {
+				String stato = STATI_AVVISO.get(valore.asString(""));
+				if (stato != null) {
+					avviso.put(campo, stato);
+				}
+			} else {
+				avviso.set(campo, valore);
+			}
+		}
+		return avviso;
 	}
 
 	/** {@code detail} del problema (RFC 7807) della risposta; {@code title} se manca il dettaglio. */
@@ -197,7 +245,9 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 			return Optional.empty();
 		}
 		try {
-			return Optional.of(this.objectMapper.readTree(body));
+			return Optional.of(this.objectMapper.reader()
+					.with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+					.readTree(body));
 		} catch (JacksonException e) {
 			return Optional.empty();
 		}

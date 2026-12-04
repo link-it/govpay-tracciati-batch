@@ -56,7 +56,11 @@ class ProduzioneEsitoServiceTest {
 	private Operazione op(long linea, TipoOperazione tipo, StatoOperazione stato, String cod) {
 		return Operazione.builder()
 				.lineaElaborazione(linea).tipoOperazione(tipo).stato(stato)
-				.codVersamentoEnte(cod).dettaglioEsito("dett-" + linea).iuv("IUV" + linea).build();
+				.codVersamentoEnte(cod).dettaglioEsito("dett-" + linea).iuv("IUV" + linea)
+				.datiRisposta(("{\"idPendenza\":\"" + cod + "\",\"stato\":\"" + (stato == StatoOperazione.ESEGUITO_OK
+						? "ESEGUITO" : "SCARTATO") + "\",\"numero\":" + linea + ",\"dati\":{\"importo\":12345678.90}}")
+						.getBytes(StandardCharsets.UTF_8))
+				.build();
 	}
 
 	@Test
@@ -76,8 +80,10 @@ class ProduzioneEsitoServiceTest {
 		assertEquals("tracciato.json", esito.getIdTracciato());
 		assertEquals(2, esito.getInserimenti().size());
 		assertEquals(1, esito.getAnnullamenti().size());
-		assertEquals("P1", esito.getInserimenti().get(0).getCodVersamentoEnte());
-		assertEquals("ESEGUITO_KO", esito.getInserimenti().get(1).getStato());
+		assertEquals("P1", esito.getInserimenti().get(0).getIdPendenza());
+		assertEquals("SCARTATO", esito.getInserimenti().get(1).getStato());
+		assertTrue(new String(tracciato.getRawEsito(), StandardCharsets.UTF_8).contains("\"importo\":12345678.90"),
+				"l'importo e' riportato come registrato");
 	}
 
 	@Test

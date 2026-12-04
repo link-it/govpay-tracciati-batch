@@ -27,6 +27,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -34,12 +35,14 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.springframework.batch.infrastructure.item.Chunk;
 
+import it.govpay.tracciati.batch.dto.AnnullamentoPendenza;
 import it.govpay.tracciati.batch.dto.EsitoCaricamento;
 import it.govpay.tracciati.batch.dto.RigaTracciato;
 import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.StatoOperazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
+import it.govpay.tracciati.batch.pendenze.PendenzeApiSenzaRispostaException;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.service.CaricamentoService;
 import tools.jackson.databind.json.JsonMapper;
@@ -53,7 +56,8 @@ class CaricamentoItemWriterTest {
 	private CaricamentoItemWriter nuovoWriter(Tracciato tracciato) {
 		when(this.operazioneRepository.findByIdTracciatoAndLineaElaborazione(any(), any())).thenReturn(Optional.empty());
 		when(this.operazioneRepository.save(any(Operazione.class))).thenAnswer(inv -> inv.getArgument(0));
-		CaricamentoItemWriter writer = new CaricamentoItemWriter(this.caricamentoService, this.operazioneRepository);
+		CaricamentoItemWriter writer = new CaricamentoItemWriter(this.caricamentoService, this.operazioneRepository,
+				JsonMapper.builder().build());
 		writer.bind(tracciato);
 		return writer;
 	}
@@ -124,5 +128,30 @@ class CaricamentoItemWriterTest {
 
 		verify(this.caricamentoService, times(0)).caricaPendenza(any(), any());
 		verify(this.operazioneRepository, times(1)).save(any(Operazione.class));
+	}
+
+	@Test
+	void esitoRegistratoNelFormatoDelTracciato() {
+		Tracciato tracciato = Tracciato.builder().id(1L).codDominio("DOM01").build();
+		AnnullamentoPendenza annullamento = new AnnullamentoPendenza();
+		annullamento.setIdA2A("APP");
+		annullamento.setIdPendenza("P9");
+		RigaTracciato riga = new RigaTracciato();
+		riga.setLinea(4L);
+		riga.setTipoOperazione(TipoOperazione.DEL);
+		riga.setAnnullamento(annullamento);
+		when(this.caricamentoService.annullaPendenza(any(), any())).thenThrow(new PendenzeApiSenzaRispostaException("muta"));
+		List<String> risposte = new ArrayList<>();
+		CaricamentoItemWriter writer = nuovoWriter(tracciato);
+		when(this.operazioneRepository.save(any(Operazione.class))).thenAnswer(inv -> {
+			risposte.add(new String(inv.<Operazione>getArgument(0).getDatiRisposta(), StandardCharsets.UTF_8));
+			return inv.getArgument(0);
+		});
+
+		writer.write(new Chunk<>(List.of(riga)));
+
+		assertEquals("{\"idA2A\":\"APP\",\"idPendenza\":\"P9\",\"tipoOperazione\":\"DEL\",\"stato\":\"SCARTATO\","
+				+ "\"esito\":\"DEL_KO\",\"descrizioneEsito\":\"muta\",\"numero\":4,\"dati\":{\"categoria\":\"INTERNO\","
+				+ "\"codice\":\"500000\",\"descrizione\":\"Errore Interno\",\"dettaglio\":\"muta\"}}", risposte.get(1));
 	}
 }

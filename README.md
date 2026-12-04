@@ -28,7 +28,7 @@ Storico delle modifiche nel [ChangeLog](ChangeLog).
 
 | Componente | Quando serve | Obbligatorio | Ruolo |
 |------------|--------------|--------------|-------|
-| Database di GovPay | runtime | sì | Legge `tracciati`, `operazioni`, `versamenti`, `documenti`, `domini` (dati dell'ente e logo), `applicazioni`, `operatori`, `utenze`, `connettori` e `configurazione`; scrive `tracciati` (`stato`, `descrizione_stato`, `data_completamento`, `bean_dati`, `raw_esito`, `file_name_esito`, `zip_stampe`), `operazioni` (una riga per linea del tracciato) e `stampe` (PDF degli avvisi). Le tabelle sono create dagli script di installazione di GovPay, il batch non crea lo schema |
+| Database di GovPay | runtime | sì | Legge `tracciati`, `operazioni`, `versamenti`, `documenti`, `opzioni_pagamento`, `pd_debitori`, `domini` (dati dell'ente e logo), `applicazioni`, `operatori`, `utenze`, `connettori` e `configurazione`; scrive `tracciati` (`stato`, `descrizione_stato`, `data_completamento`, `bean_dati`, `raw_esito`, `file_name_esito`, `zip_stampe`), `operazioni` (una riga per linea del tracciato) e `stampe` (PDF degli avvisi). Le tabelle sono create dagli script di installazione di GovPay, il batch non crea lo schema |
 | govpay-pendenze-api | runtime | sì | Esegue le scritture delle pendenze: il batch chiama le API v2 (`PUT` e `PATCH /pendenze/{idA2A}/{idPendenza}`) con la propria utenza, per conto dell'applicazione `idA2A` di ogni riga. Vedi [Caricamento delle pendenze](#caricamento-delle-pendenze) |
 | Tabelle Spring Batch | runtime | sì | Metadati delle esecuzioni (`batch_job_*`, `batch_step_*`), usati anche per evitare esecuzioni concorrenti tra nodi. Lo schema è nel pacchetto `sql.zip` (vedi [Compilazione](#compilazione)) e l'immagine Docker può crearlo all'avvio |
 | [govpay-bom](https://github.com/link-it/govpay-bom) | build | sì | Parent Maven: versioni delle dipendenze e dei plugin, profilo `dist` |
@@ -89,12 +89,22 @@ Le proprietà si impostano in `application.properties`, da riga di comando (`-D<
 | `govpay.tracciati.pendenze-api.password` | `GOVPAY_TRACCIATI_PENDENZEAPI_PASSWORD` | - | Password dell'utenza |
 | `govpay.tracciati.pendenze-api.connect-timeout-ms` | `GOVPAY_TRACCIATI_PENDENZEAPI_CONNECTTIMEOUTMS` | `10000` | Timeout di connessione, in ms |
 | `govpay.tracciati.pendenze-api.read-timeout-ms` | `GOVPAY_TRACCIATI_PENDENZEAPI_READTIMEOUTMS` | `60000` | Timeout di attesa della risposta, in ms |
+| `govpay.tracciati.tipo-pendenza.libera` | `GOVPAY_TRACCIATI_TIPOPENDENZA_LIBERA` | `LIBERO` | Tipo pendenza delle righe senza `idTipoPendenza`, senza bollo né `codEntrata` nella prima voce |
+| `govpay.tracciati.tipo-pendenza.non-censita` | `GOVPAY_TRACCIATI_TIPOPENDENZA_NONCENSITA` | `LIBERO` | Tipo pendenza usato quando quello ricavato dalla riga non è censito |
 
 In govpay-pendenze-api l'utenza del batch va elencata in `govpay.pendenze.delega.utenze`; senza, ogni riga di un'altra applicazione è rifiutata. Per ogni applicazione usata nei tracciati valgono le regole di pendenze-api: ACL di scrittura su "API Pendenze", autorizzazione sul dominio (e unità operativa) per gli inserimenti, sul dominio e sul tipo pendenza per gli annullamenti, sul tipo pendenza per gli inserimenti se l'applicazione non è `trusted`. L'operatore che ha caricato il tracciato è indicato nell'header `GOVPAY-ON-BEHALF-OF`.
 
-Prima vengono eseguiti tutti gli inserimenti, poi gli annullamenti. Le righe della stessa pendenza o dello stesso documento sono eseguite nell'ordine del file; le altre in parallelo. Le righe di inserimento sono inviate con i campi e i valori del file, con il dominio del tracciato e senza `idA2A`, `idPendenza`, `nome` e `dataCaricamento`. Un annullamento è eseguito solo se la pendenza appartiene al dominio del tracciato; una pendenza già annullata dà esito positivo senza chiamate.
+Prima vengono eseguiti tutti gli inserimenti, poi gli annullamenti. Le righe della stessa pendenza o dello stesso documento sono eseguite nell'ordine del file; le altre in parallelo. Il documento di una riga è quello indicato nel file e, per una pendenza già presente, quello della sua posizione debitoria. Le righe di inserimento sono inviate con i campi e i valori del file, con il dominio del tracciato e senza `idA2A`, `idPendenza`, `nome` e `dataCaricamento`. I campi facoltativi nel tracciato e richiesti da pendenze-api sono valorizzati dal batch:
 
-Ogni riga è eseguita con una sola chiamata, senza nuovi tentativi: qualsiasi fallimento è l'esito negativo della riga e l'elaborazione prosegue. Il motivo è registrato in `operazioni.dettaglio_esito`:
+- `idTipoPendenza` assente, in base alla prima voce: `BOLLOT` per un bollo telematico, altrimenti `codEntrata`, altrimenti il tipo delle pendenze libere. Se il tipo così ricavato non è censito si usa quello dei tipi non censiti; un tipo indicato nel file è inviato com'è. I tipi non sono censiti automaticamente;
+- `importo` assente: la somma degli importi delle voci, se ogni voce ne ha uno;
+- `soggettoPagatore`: `identificativo` e `anagrafica` mancanti valgono `ANONIMO`; `tipo` mancante vale `G` per un identificativo di 11 cifre, altrimenti `F`.
+
+I campi `direzione`, `divisione`, `cartellaPagamento` e `dataPubblicazione` sono inviati e applicati da pendenze-api; `dataPubblicazione` determina la visibilità della pendenza. Il campo `nome` non è conservato.
+
+Un annullamento è inviato solo se la pendenza appartiene al dominio del tracciato. È inviato anche per una pendenza già annullata: l'esito è quello restituito da pendenze-api.
+
+Ogni riga è eseguita con una sola chiamata, senza nuovi tentativi: qualsiasi fallimento è l'esito negativo della riga e l'elaborazione prosegue. Il motivo è registrato in `operazioni.dettaglio_esito` e nell'[esito della riga](#esito-del-tracciato):
 
 | Caso | Esito della riga |
 |---|---|
@@ -105,6 +115,27 @@ Ogni riga è eseguita con una sola chiamata, senza nuovi tentativi: qualsiasi fa
 | Errore imprevisto del batch sulla riga | negativo, l'operazione potrebbe essere stata eseguita |
 
 Prima della chiamata la riga è registrata come «Esito non noto». Se il batch si interrompe, alla ripartenza elabora solo le righe mai registrate. Se pendenze-api non è disponibile il tracciato si completa con tutte le righe negative: per ripeterle va caricato di nuovo.
+
+### Esito del tracciato
+
+Per ogni riga il batch registra in `operazioni.dati_risposta` l'esito, riportato nel file di esito JSON `{idTracciato, inserimenti, annullamenti}`:
+
+| Campo | Contenuto |
+|---|---|
+| `idA2A`, `idPendenza`, `numero` | Identificativi della pendenza e numero di linea |
+| `tipoOperazione` | `ADD` o `DEL` |
+| `stato` | `ESEGUITO` o `SCARTATO` |
+| `esito` | `ADD_OK`, `DEL_OK`, `ADD_KO`, `DEL_KO`, oppure il codice di esito indicato da pendenze-api (per esempio `VER_022`) |
+| `descrizioneEsito` | Messaggio dell'annullamento riuscito o motivo dello scarto, preceduto dal codice di esito se presente |
+| `dati` | Inserimento riuscito: avviso (`stato`, `importo`, `idDominio`, `numeroAvviso`, `dataValidita`, `dataScadenza`, `descrizione`, `tassonomiaAvviso`, `qrcode`, `barcode`, `numeroDocumento`). Scarto: `categoria`, `codice`, `descrizione`, `dettaglio` |
+
+Uno scarto senza codice di esito ha in `dati`:
+
+| Caso | `categoria` | `codice` |
+|---|---|---|
+| Risposta 403 | `AUTORIZZAZIONE` | `403000` |
+| Risposta 400, 404, 409 o 422; riga non valida; annullamento di una pendenza di un altro dominio | `RICHIESTA` | `400000` |
+| Ogni altro caso | `INTERNO` | `500000` |
 
 ### Stampa degli avvisi
 

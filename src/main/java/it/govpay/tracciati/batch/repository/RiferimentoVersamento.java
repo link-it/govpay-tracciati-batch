@@ -20,5 +20,5 @@
 package it.govpay.tracciati.batch.repository;
 
 /** Dati di una pendenza esistente usati dal caricamento. */
-public record RiferimentoVersamento(Long id, Long idDominio, String statoVersamento, String iuvVersamento) {
+public record RiferimentoVersamento(Long id, Long idDominio, String iuvVersamento) {
 }
