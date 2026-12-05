@@ -19,83 +19,66 @@
  */
 package it.govpay.tracciati.batch.stampe;
 
-import java.time.LocalDateTime;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import it.govpay.tracciati.batch.dto.RisultatoStampa;
-import it.govpay.tracciati.batch.entity.Documento;
-import it.govpay.tracciati.batch.entity.Stampa;
-import it.govpay.tracciati.batch.entity.Versamento;
-import it.govpay.tracciati.batch.repository.DocumentoRepository;
-import it.govpay.tracciati.batch.repository.StampaRepository;
-import it.govpay.tracciati.stampe.client.model.PaymentNotice;
+import it.govpay.tracciati.batch.pendenze.PendenzeApiClient;
+import it.govpay.tracciati.batch.pendenze.RispostaPendenze;
 
 /**
- * Produce l'avviso PDF di una posizione debitoria tramite il microservizio stampe e ne persiste
- * il risultato nella tabella {@code stampe}. Ritorna un {@link RisultatoStampa} con le chiavi per la
- * deduplica nello ZIP. In caso di errore prosegue registrando l'esito KO (come il legacy).
- *
+ * Richiede un avviso PDF a {@code govpay-pendenze-api}, una sola volta: qualsiasi fallimento e'
+ * l'esito negativo della stampa. Il singolo avviso non e' salvato.
  */
 @Service
 public class StampaAvvisoService {
 
 	private static final Logger log = LoggerFactory.getLogger(StampaAvvisoService.class);
-	private static final String TIPO_STAMPA_AVVISO = "AVVISO";
+	private static final byte[] FIRMA_PDF = "%PDF".getBytes(StandardCharsets.US_ASCII);
+	private static final int MAX_DETTAGLIO = 1000;
 
-	private final PaymentNoticeMapper paymentNoticeMapper;
-	private final StampeClient stampeClient;
-	private final StampaRepository stampaRepository;
-	private final DocumentoRepository documentoRepository;
-	private final DatiAvvisoResolver datiAvvisoResolver;
+	private final PendenzeApiClient client;
 
-	public StampaAvvisoService(PaymentNoticeMapper paymentNoticeMapper, StampeClient stampeClient,
-			StampaRepository stampaRepository, DocumentoRepository documentoRepository,
-			DatiAvvisoResolver datiAvvisoResolver) {
-		this.paymentNoticeMapper = paymentNoticeMapper;
-		this.stampeClient = stampeClient;
-		this.stampaRepository = stampaRepository;
-		this.documentoRepository = documentoRepository;
-		this.datiAvvisoResolver = datiAvvisoResolver;
+	public StampaAvvisoService(PendenzeApiClient client) {
+		this.client = client;
 	}
 
-	public RisultatoStampa stampa(Versamento versamento) {
-		if (versamento.getNumeroAvviso() == null) {
-			return RisultatoStampa.ko("Posizione senza numero avviso: stampa non eseguita");
-		}
+	public RisultatoStampa stampa(RichiestaAvviso richiesta, String operatore) {
 		try {
-			DatiAvvisoCreditore dati = this.datiAvvisoResolver.risolvi(versamento);
-			PaymentNotice paymentNotice = this.paymentNoticeMapper.toPaymentNotice(versamento, dati);
-			byte[] pdf = this.stampeClient.creaAvvisoStandard(paymentNotice);
-
-			Stampa stampa = Stampa.builder()
-					.tipo(TIPO_STAMPA_AVVISO)
-					.idVersamento(versamento.getId())
-					.idDocumento(versamento.getIdDocumento())
-					.pdf(pdf)
-					.dataCreazione(LocalDateTime.now())
-					.build();
-			this.stampaRepository.save(stampa);
-
-			return RisultatoStampa.ok(pdf, chiaveDominio(versamento), versamento.getNumeroAvviso(), numeroDocumento(versamento));
-		} catch (Exception e) {
-			log.error("Errore nella stampa dell'avviso per la posizione {}: {}", versamento.getCodVersamentoEnte(), e.getMessage(), e);
-			return RisultatoStampa.ko(e.getMessage());
+			RispostaPendenze risposta = richiesta.idPosizioneDebitoria() == null
+					? this.client.stampaPendenza(richiesta.idA2A(), richiesta.idPendenza(),
+							richiesta.personalizzazione(), operatore)
+					: this.client.stampaPosizione(richiesta.idA2A(), richiesta.idPosizioneDebitoria(),
+							richiesta.idDebitore(), richiesta.personalizzazione(), operatore);
+			if (!risposta.ok()) {
+				return ko(richiesta, "risposta " + risposta.stato() + " di govpay-pendenze-api: " + dettaglio(risposta));
+			}
+			if (!isPdf(risposta.body())) {
+				return ko(richiesta, "la risposta di govpay-pendenze-api non e' un PDF");
+			}
+			return RisultatoStampa.ok(risposta.body(), richiesta.nomeFile());
+		} catch (RuntimeException e) {
+			return ko(richiesta, e.getMessage());
 		}
 	}
 
-	private String numeroDocumento(Versamento versamento) {
-		if (versamento.getIdDocumento() == null) {
-			return null;
-		}
-		return this.documentoRepository.findById(versamento.getIdDocumento())
-				.map(Documento::getCodDocumento)
-				.orElse(null);
+	private static RisultatoStampa ko(RichiestaAvviso richiesta, String errore) {
+		log.warn("Avviso {} (IdA2A:{}, IdPendenza:{}) non stampato: {}", richiesta.nomeFile(), richiesta.idA2A(),
+				richiesta.idPendenza(), errore);
+		return RisultatoStampa.ko(errore);
 	}
 
-	private String chiaveDominio(Versamento versamento) {
-		return versamento.getIdDominio() != null ? String.valueOf(versamento.getIdDominio()) : "";
+	private static String dettaglio(RispostaPendenze risposta) {
+		String corpo = risposta.body() == null ? "" : new String(risposta.body(), StandardCharsets.UTF_8);
+		return corpo.length() > MAX_DETTAGLIO ? corpo.substring(0, MAX_DETTAGLIO) : corpo;
+	}
+
+	private static boolean isPdf(byte[] corpo) {
+		return corpo != null && corpo.length >= FIRMA_PDF.length
+				&& Arrays.equals(corpo, 0, FIRMA_PDF.length, FIRMA_PDF, 0, FIRMA_PDF.length);
 	}
 }

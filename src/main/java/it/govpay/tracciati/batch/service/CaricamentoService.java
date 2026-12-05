@@ -21,22 +21,17 @@ package it.govpay.tracciati.batch.service;
 
 import it.govpay.tracciati.batch.dto.AnnullamentoPendenza;
 import it.govpay.tracciati.batch.dto.EsitoCaricamento;
-import it.govpay.tracciati.batch.dto.PendenzaPost;
 import it.govpay.tracciati.batch.entity.Tracciato;
+import tools.jackson.databind.node.ObjectNode;
 
-/**
- * Caricamento/annullamento di una posizione debitoria sul database GovPay.
- *
- * <p><b>Seam architetturale (Punto 5c):</b> l'implementazione concreta deve:
- * risolvere le anagrafiche (dominio, applicazione, tipo versamento dominio),
- * generare IUV e numero avviso (progressivo pagoPA — vedi {@link IuvProgressivoService}),
- * inserire {@code versamenti} + {@code singoli_versamenti} (+ eventuale {@code documenti})
- * e ritornare l'esito. Richiede un DB GovPay reale per l'implementazione e la validazione;
- * è la parte più consistente di R1.</p>
- */
+/** Inserimento e annullamento delle pendenze di un tracciato. */
 public interface CaricamentoService {
 
-	EsitoCaricamento caricaPendenza(PendenzaPost pendenza, Tracciato tracciato);
+	/**
+	 * @param pendenza riga di inserimento come presente nel tracciato, con {@code idDominio} del
+	 *                 tracciato
+	 */
+	EsitoCaricamento caricaPendenza(ObjectNode pendenza, Tracciato tracciato);
 
 	EsitoCaricamento annullaPendenza(AnnullamentoPendenza annullamento, Tracciato tracciato);
 }

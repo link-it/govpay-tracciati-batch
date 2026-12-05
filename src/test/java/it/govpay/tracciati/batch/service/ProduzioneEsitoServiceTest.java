@@ -29,6 +29,7 @@ import static org.mockito.Mockito.when;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.data.domain.Pageable;
@@ -40,7 +41,10 @@ import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.StatoOperazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
+import it.govpay.tracciati.batch.repository.DominioAnagraficaRepository;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
+import it.govpay.tracciati.batch.stampe.PianificazioneStampe;
+import it.govpay.tracciati.batch.stampe.PianoStampe;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -50,13 +54,24 @@ class ProduzioneEsitoServiceTest {
 	private final OperazioneRepository operazioneRepository = mock(OperazioneRepository.class);
 	private final ObjectMapper objectMapper = JsonMapper.builder()
 			.configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false).build();
+	private final PianificazioneStampe pianificazioneStampe = mock(PianificazioneStampe.class);
 	private final ProduzioneEsitoService service = new ProduzioneEsitoService(
-			this.operazioneRepository, this.objectMapper, new TrasformazioneCsvService());
+			this.operazioneRepository, this.objectMapper, new TrasformazioneCsvService(mock(DominioAnagraficaRepository.class)),
+			mock(VariabiliEsitoCsv.class), this.pianificazioneStampe);
 
 	private Operazione op(long linea, TipoOperazione tipo, StatoOperazione stato, String cod) {
 		return Operazione.builder()
 				.lineaElaborazione(linea).tipoOperazione(tipo).stato(stato)
-				.codVersamentoEnte(cod).dettaglioEsito("dett-" + linea).iuv("IUV" + linea).build();
+				.codVersamentoEnte(cod).dettaglioEsito(descrizione(linea).substring(0, 255)).iuv("IUV" + linea)
+				.datiRisposta(("{\"idPendenza\":\"" + cod + "\",\"stato\":\"" + (stato == StatoOperazione.ESEGUITO_OK
+						? "ESEGUITO" : "SCARTATO") + "\",\"descrizioneEsito\":\"" + descrizione(linea) + "\",\"numero\":" + linea + ",\"dati\":{\"importo\":12345678.90}}")
+						.getBytes(StandardCharsets.UTF_8))
+				.build();
+	}
+
+	/** Descrizione piu' lunga della colonna {@code operazioni.dettaglio_esito}. */
+	private static String descrizione(long linea) {
+		return "dett-" + linea + "-" + "x".repeat(300) + "-fine";
 	}
 
 	@Test
@@ -76,8 +91,10 @@ class ProduzioneEsitoServiceTest {
 		assertEquals("tracciato.json", esito.getIdTracciato());
 		assertEquals(2, esito.getInserimenti().size());
 		assertEquals(1, esito.getAnnullamenti().size());
-		assertEquals("P1", esito.getInserimenti().get(0).getCodVersamentoEnte());
-		assertEquals("ESEGUITO_KO", esito.getInserimenti().get(1).getStato());
+		assertEquals("P1", esito.getInserimenti().get(0).getIdPendenza());
+		assertEquals("SCARTATO", esito.getInserimenti().get(1).getStato());
+		assertTrue(new String(tracciato.getRawEsito(), StandardCharsets.UTF_8).contains("\"importo\":12345678.90"),
+				"l'importo e' riportato come registrato");
 	}
 
 	@Test
@@ -91,11 +108,14 @@ class ProduzioneEsitoServiceTest {
 		String templateBase64 = Base64.getEncoder().encodeToString(template.getBytes(StandardCharsets.UTF_8));
 		EsitoCsvTemplate templateCsv = new EsitoCsvTemplate("TIPO;ESITO;DETTAGLIO", templateBase64);
 
+		when(this.pianificazioneStampe.pianifica(1L)).thenReturn(new PianoStampe(List.of(), 0, 0, Map.of()));
+
 		this.service.produciEsito(tracciato, templateCsv);
 
 		String esito = new String(tracciato.getRawEsito(), StandardCharsets.UTF_8);
 		assertEquals("esito_tracciato.csv", tracciato.getFileNameEsito());
 		assertTrue(esito.startsWith("TIPO;ESITO;DETTAGLIO\n"), "deve iniziare con l'intestazione");
-		assertTrue(esito.contains("ADD;ESEGUITO_OK;dett-1"), "deve contenere la riga trasformata dell'operazione");
+		assertTrue(esito.contains("ADD;ESEGUITO_OK;" + descrizione(1)),
+				"deve contenere la riga trasformata dell'operazione, con la descrizione intera");
 	}
 }

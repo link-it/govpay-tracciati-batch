@@ -20,67 +20,98 @@
 package it.govpay.tracciati.batch.step.caricamento;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Date;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.batch.infrastructure.item.Chunk;
 import org.springframework.batch.infrastructure.item.ItemWriter;
 
 import it.govpay.tracciati.batch.dto.EsitoCaricamento;
+import it.govpay.tracciati.batch.dto.EsitoOperazionePendenza;
+import it.govpay.tracciati.batch.dto.FaultEsito;
 import it.govpay.tracciati.batch.dto.RigaTracciato;
-import it.govpay.tracciati.batch.dto.TracciatoPendenza;
 import it.govpay.tracciati.batch.entity.Operazione;
 import it.govpay.tracciati.batch.entity.StatoOperazione;
 import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
+import it.govpay.tracciati.batch.pendenze.PendenzeApiSenzaRispostaException;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.service.CaricamentoService;
+import tools.jackson.core.StreamWriteFeature;
+import tools.jackson.databind.ObjectMapper;
 
 /**
- * Writer dello step di caricamento: per ogni riga esegue il caricamento/annullamento della
- * pendenza (delegato a {@link CaricamentoService}), registra l'{@link Operazione} corrispondente
- * (upsert idempotente per {@code (idTracciato, linea)}) e aggiorna i contatori del {@code bean_dati}.
+ * Writer del caricamento: per ogni riga esegue l'inserimento o l'annullamento della pendenza
+ * (delegato a {@link CaricamentoService}) e registra subito la relativa {@link Operazione}
+ * (una per {@code (idTracciato, linea)}), con l'{@link EsitoOperazionePendenza} in
+ * {@code dati_risposta}.
  *
- * <p>La persistenza del {@code bean_dati}/stato del tracciato sul DB avviene a livello di step
- * (commit del chunk) e sarà cablata in fase di assemblaggio dello step; qui i contatori sono
- * aggiornati in memoria sull'oggetto {@link TracciatoPendenza} associato.</p>
+ * <p>Prima dell'esecuzione l'operazione e' registrata con esito negativo
+ * {@value #ESITO_NON_NOTO}, poi aggiornata con l'esito ottenuto: una riga interrotta non viene
+ * eseguita di nuovo. Qualsiasi errore nell'esecuzione e' l'esito negativo della riga.</p>
  */
 public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 
+	static final String ESITO_NON_NOTO =
+			"Esito non noto, l'operazione potrebbe essere stata eseguita: elaborazione interrotta";
+
+	private static final Logger log = LoggerFactory.getLogger(CaricamentoItemWriter.class);
+
+	private static final int MAX_DETTAGLIO = 255;
+
 	private final CaricamentoService caricamentoService;
 	private final OperazioneRepository operazioneRepository;
+	private final ObjectMapper objectMapper;
 
 	private Tracciato tracciato;
-	private TracciatoPendenza beanDati;
 
-	public CaricamentoItemWriter(CaricamentoService caricamentoService, OperazioneRepository operazioneRepository) {
+	public CaricamentoItemWriter(CaricamentoService caricamentoService, OperazioneRepository operazioneRepository,
+			ObjectMapper objectMapper) {
 		this.caricamentoService = caricamentoService;
 		this.operazioneRepository = operazioneRepository;
+		this.objectMapper = objectMapper;
 	}
 
-	/** Associa il tracciato corrente e il bean di stato su cui accumulare i contatori. */
-	public void bind(Tracciato tracciato, TracciatoPendenza beanDati) {
+	/** Associa il tracciato corrente. */
+	public void bind(Tracciato tracciato) {
 		this.tracciato = tracciato;
-		this.beanDati = beanDati;
 	}
 
 	@Override
 	public void write(Chunk<? extends RigaTracciato> chunk) {
 		for (RigaTracciato riga : chunk) {
-			EsitoCaricamento esito = elabora(riga);
-			salvaOperazione(riga, esito);
-			aggiornaContatori(riga, esito);
+			if (riga.isValida()) {
+				salvaOperazione(riga, EsitoCaricamento.ko(FaultEsito.erroreInterno(ESITO_NON_NOTO)));
+			}
+			salvaOperazione(riga, elabora(riga));
 		}
-		this.beanDati.setDataUltimoAggiornamento(new Date());
 	}
 
 	private EsitoCaricamento elabora(RigaTracciato riga) {
 		if (!riga.isValida()) {
-			return EsitoCaricamento.ko(riga.getErrore());
+			return scarto(riga);
 		}
-		if (riga.getTipoOperazione() == TipoOperazione.ADD) {
-			return this.caricamentoService.caricaPendenza(riga.getPendenza(), this.tracciato);
+		try {
+			if (riga.getTipoOperazione() == TipoOperazione.ADD) {
+				return this.caricamentoService.caricaPendenza(riga.getPendenza(), this.tracciato);
+			}
+			return this.caricamentoService.annullaPendenza(riga.getAnnullamento(), this.tracciato);
+		} catch (PendenzeApiSenzaRispostaException e) {
+			log.warn("Tracciato {}, linea {}: {}", this.tracciato.getId(), riga.getLinea(), e.getMessage());
+			return EsitoCaricamento.ko(FaultEsito.erroreInterno(e.getMessage()));
+		} catch (RuntimeException e) {
+			log.error("Tracciato {}, linea {}: errore imprevisto", this.tracciato.getId(), riga.getLinea(), e);
+			return EsitoCaricamento.ko(FaultEsito.erroreInterno(
+					"Errore imprevisto, l'operazione potrebbe essere stata eseguita: " + e.getMessage()));
 		}
-		return this.caricamentoService.annullaPendenza(riga.getAnnullamento(), this.tracciato);
+	}
+
+	private static EsitoCaricamento scarto(RigaTracciato riga) {
+		if (riga.getCodiceScarto() == null) {
+			return EsitoCaricamento.ko(FaultEsito.richiestaNonValida(riga.getErrore()));
+		}
+		return EsitoCaricamento.ko(riga.getCodiceScarto(), new FaultEsito("RICHIESTA", riga.getCodiceScarto(),
+				"Errore durante la trasformazione", riga.getErrore()));
 	}
 
 	private void salvaOperazione(RigaTracciato riga, EsitoCaricamento esito) {
@@ -96,36 +127,58 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 		if (riga.getJsonRichiesta() != null) {
 			operazione.setDatiRichiesta(riga.getJsonRichiesta().getBytes(StandardCharsets.UTF_8));
 		}
+		operazione.setDatiRisposta(datiRisposta(riga, esito));
 		operazione.setDettaglioEsito(tronca(esito.getDettaglioEsito()));
 		operazione.setCodVersamentoEnte(risolviCodVersamentoEnte(riga, esito));
 		operazione.setIdApplicazione(esito.getIdApplicazione());
 		operazione.setIdVersamento(esito.getIdVersamento());
-		operazione.setIdStampa(esito.getIdStampa());
 		operazione.setIuv(esito.getIuv());
 
 		this.operazioneRepository.save(operazione);
 	}
 
-	private synchronized void aggiornaContatori(RigaTracciato riga, EsitoCaricamento esito) {
-		// sincronizzato: in step multi-thread piu' chunk aggiornano gli stessi contatori del bean_dati
-		boolean ok = esito.getStato() == StatoOperazione.ESEGUITO_OK;
-		if (riga.getTipoOperazione() == TipoOperazione.ADD) {
-			if (ok) {
-				this.beanDati.setNumAddOk(this.beanDati.getNumAddOk() + 1);
-			} else {
-				this.beanDati.setNumAddKo(this.beanDati.getNumAddKo() + 1);
-				this.beanDati.setDescrizioneStepElaborazione(esito.getDettaglioEsito());
-			}
-			this.beanDati.setLineaElaborazioneAdd(this.beanDati.getLineaElaborazioneAdd() + 1);
-		} else {
-			if (ok) {
-				this.beanDati.setNumDelOk(this.beanDati.getNumDelOk() + 1);
-			} else {
-				this.beanDati.setNumDelKo(this.beanDati.getNumDelKo() + 1);
-				this.beanDati.setDescrizioneStepElaborazione(esito.getDettaglioEsito());
-			}
-			this.beanDati.setLineaElaborazioneDel(this.beanDati.getLineaElaborazioneDel() + 1);
+	private byte[] datiRisposta(RigaTracciato riga, EsitoCaricamento esito) {
+		EsitoOperazionePendenza risposta = EsitoOperazionePendenza.builder()
+				.idA2A(idA2A(riga))
+				.idPendenza(risolviCodVersamentoEnte(riga, esito))
+				.tipoOperazione(tipoOperazione(riga.getTipoOperazione()))
+				.stato(stato(esito.getStato()))
+				.esito(codiceEsito(riga.getTipoOperazione(), esito))
+				.descrizioneEsito(esito.getDettaglioEsito())
+				.numero(riga.getLinea())
+				.dati(esito.getDati() == null ? null : this.objectMapper.valueToTree(esito.getDati()))
+				.build();
+		return this.objectMapper.writer()
+				.with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+				.writeValueAsBytes(risposta);
+	}
+
+	private static String idA2A(RigaTracciato riga) {
+		if (riga.getPendenza() != null) {
+			return riga.getPendenza().path("idA2A").asString(null);
 		}
+		return riga.getAnnullamento() == null ? null : riga.getAnnullamento().getIdA2A();
+	}
+
+	private static String tipoOperazione(TipoOperazione tipo) {
+		return tipo == TipoOperazione.ADD || tipo == TipoOperazione.DEL ? tipo.name() : "NON_VALIDA";
+	}
+
+	private static String stato(StatoOperazione stato) {
+		return switch (stato) {
+			case ESEGUITO_OK -> "ESEGUITO";
+			case ESEGUITO_KO -> "SCARTATO";
+			case NON_VALIDO -> "NON_VALIDO";
+		};
+	}
+
+	/** Codice dello scarto se presente, altrimenti l'esito generico dell'operazione. */
+	private static String codiceEsito(TipoOperazione tipo, EsitoCaricamento esito) {
+		if (esito.getEsito() != null) {
+			return esito.getEsito();
+		}
+		String operazione = tipo == TipoOperazione.DEL ? "DEL" : "ADD";
+		return operazione + (esito.getStato() == StatoOperazione.ESEGUITO_OK ? "_OK" : "_KO");
 	}
 
 	private String risolviCodVersamentoEnte(RigaTracciato riga, EsitoCaricamento esito) {
@@ -133,7 +186,7 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 			return esito.getCodVersamentoEnte();
 		}
 		if (riga.getPendenza() != null) {
-			return riga.getPendenza().getIdPendenza();
+			return riga.getPendenza().path("idPendenza").asString(null);
 		}
 		if (riga.getAnnullamento() != null) {
 			return riga.getAnnullamento().getIdPendenza();
@@ -145,6 +198,6 @@ public class CaricamentoItemWriter implements ItemWriter<RigaTracciato> {
 		if (dettaglio == null) {
 			return null;
 		}
-		return dettaglio.length() > 255 ? dettaglio.substring(0, 255) : dettaglio;
+		return dettaglio.length() > MAX_DETTAGLIO ? dettaglio.substring(0, MAX_DETTAGLIO) : dettaglio;
 	}
 }

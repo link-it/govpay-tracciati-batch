@@ -19,97 +19,58 @@
  */
 package it.govpay.tracciati.batch.service;
 
-import java.io.StringReader;
-import java.io.StringWriter;
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
-import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import freemarker.template.Configuration;
-import freemarker.template.Template;
-import freemarker.template.TemplateExceptionHandler;
+import it.govpay.tracciati.batch.csv.ErroreDatiRiga;
+import it.govpay.tracciati.batch.csv.MotoreTemplate;
+import it.govpay.tracciati.batch.repository.DominioAnagraficaRepository;
 
-/**
- * Trasforma una riga di tracciato CSV nel corrispondente JSON di pendenza applicando il
- * template FreeMarker configurato per il tipo versamento/dominio (colonna
- * {@code trac_csv_template_richiesta}, memorizzata in Base64).
- *
- * <p>Le variabili esposte al template ricalcano quelle della procedura legacy
- * ({@code TrasformazioniUtils.fillDynamicMapRichiestaTracciatoCSV}): {@code lineaCsvRichiesta},
- * {@code idDominio}, {@code idTipoVersamento}, {@code date}, {@code context}, {@code responseMap}.</p>
- */
+/** Trasformazione delle righe e dell'esito dei tracciati CSV tramite template FreeMarker. */
 @Service
 public class TrasformazioneCsvService {
 
-	private final Configuration configuration;
+	private static final String CONTEXT = "context";
 
-	public TrasformazioneCsvService() {
-		this.configuration = new Configuration(Configuration.VERSION_2_3_34);
-		this.configuration.setDefaultEncoding(StandardCharsets.UTF_8.name());
-		this.configuration.setTemplateExceptionHandler(TemplateExceptionHandler.RETHROW_HANDLER);
-		this.configuration.setLogTemplateExceptions(false);
-		this.configuration.setNumberFormat("computer");
-		this.configuration.setWrapUncheckedExceptions(true);
+	private final MotoreTemplate motore;
+
+	@Autowired
+	public TrasformazioneCsvService(DominioAnagraficaRepository dominioRepository) {
+		this.motore = new MotoreTemplate(iban -> dominioRepository.findCodDominioByIban(iban)
+				.orElseThrow(() -> new ErroreDatiRiga("Iban di accredito [" + iban + "] non censito")));
 	}
 
 	/**
-	 * Applica il template di richiesta alla riga CSV.
+	 * Riga trasformata.
 	 *
-	 * @param templateRichiestaBase64 contenuto della colonna {@code trac_csv_template_richiesta} (Base64, eventualmente tra virgolette)
-	 * @param lineaCsv                riga CSV da trasformare
-	 * @param codDominio              codice dominio
-	 * @param codTipoVersamento       codice tipo versamento (può essere null)
-	 * @return JSON della pendenza risultante dalla trasformazione
+	 * @param output         risultato del template di richiesta
+	 * @param tipoOperazione {@code tipoOperazione} impostato dal template in {@code context}, o null
 	 */
-	public String trasformaRigaCsv(String templateRichiestaBase64, String lineaCsv, String codDominio, String codTipoVersamento) {
-		Map<String, Object> model = new HashMap<>();
-		model.put("lineaCsvRichiesta", lineaCsv);
+	public record RigaTrasformata(String output, String tipoOperazione) {
+	}
+
+	public RigaTrasformata trasformaRigaCsv(String templateRichiestaBase64, String lineaCsv, String codDominio,
+			String codTipoVersamento) {
+		Map<String, Object> variabili = new HashMap<>();
+		Map<String, Object> context = new HashMap<>();
+		variabili.put(CONTEXT, context);
+		variabili.put("lineaCsvRichiesta", lineaCsv);
 		if (codDominio != null) {
-			model.put("idDominio", codDominio);
+			variabili.put("idDominio", codDominio);
 		}
 		if (codTipoVersamento != null) {
-			model.put("idTipoVersamento", codTipoVersamento);
+			variabili.put("idTipoVersamento", codTipoVersamento);
 		}
-		return applica("csvRichiesta", templateRichiestaBase64, model);
+		String output = this.motore.applica("csvRichiesta", templateRichiestaBase64, variabili);
+		Object tipo = context.get("tipoOperazione");
+		return new RigaTrasformata(output, tipo == null ? null : tipo.toString());
 	}
 
-	/**
-	 * Applica un template FreeMarker (Base64) al modello dato. Le variabili comuni
-	 * ({@code date}, {@code context}, {@code responseMap}) sono aggiunte se assenti.
-	 *
-	 * @param nomeTemplate      nome logico del template (per i messaggi di errore)
-	 * @param templateBase64    contenuto del template (Base64, eventualmente tra virgolette)
-	 * @param model             variabili esposte al template
-	 * @return risultato dell'elaborazione del template
-	 */
-	public String applica(String nomeTemplate, String templateBase64, Map<String, Object> model) {
-		byte[] template = decodeTemplate(templateBase64);
-		model.putIfAbsent("date", new Date());
-		model.putIfAbsent("context", new HashMap<String, Object>());
-		model.putIfAbsent("responseMap", new HashMap<String, Object>());
-		try {
-			Template freemarkerTemplate = new Template(nomeTemplate,
-					new StringReader(new String(template, StandardCharsets.UTF_8)), this.configuration);
-			StringWriter writer = new StringWriter();
-			freemarkerTemplate.process(model, writer);
-			return writer.toString();
-		} catch (Exception e) {
-			throw new IllegalStateException("Errore nell'applicazione del template FreeMarker [" + nomeTemplate + "]: " + e.getMessage(), e);
-		}
-	}
-
-	private byte[] decodeTemplate(String templateBase64) {
-		String value = templateBase64;
-		if (value.startsWith("\"")) {
-			value = value.substring(1);
-		}
-		if (value.endsWith("\"")) {
-			value = value.substring(0, value.length() - 1);
-		}
-		return Base64.getDecoder().decode(value.getBytes(StandardCharsets.UTF_8));
+	/** Applica il template di risposta. */
+	public String applica(String nomeTemplate, String templateBase64, Map<String, Object> variabili) {
+		return this.motore.applica(nomeTemplate, templateBase64, variabili);
 	}
 }

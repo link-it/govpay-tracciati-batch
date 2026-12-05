@@ -35,9 +35,8 @@ import lombok.NoArgsConstructor;
 /**
  * Posizione debitoria (tabella {@code versamenti} dello schema GovPay).
  *
- * <p>Le foreign key sono mappate come semplici colonne {@code Long} (id_*) per semplificare
- * l'insert nello step di caricamento; le anagrafiche (dominio/applicazione/tipo versamento)
- * sono risolte tramite i rispettivi repository.</p>
+ * <p>Le foreign key sono mappate come semplici colonne {@code Long} (id_*); le anagrafiche
+ * (dominio/applicazione/tipo versamento) sono risolte tramite i rispettivi repository.</p>
  */
 @Entity
 @Table(name = "versamenti")

@@ -20,22 +20,20 @@
 package it.govpay.tracciati.batch.dto;
 
 /**
- * Esito della stampa di un avviso per una posizione debitoria.
- * Le chiavi {@code numeroAvviso}/{@code numeroDocumento} servono alla deduplica nello ZIP.
+ * Esito della richiesta di un avviso.
+ *
+ * @param ok       true se il PDF e' stato prodotto
+ * @param pdf      contenuto del PDF
+ * @param nomeFile nome del PDF nello ZIP, senza estensione
+ * @param errore   motivo del fallimento
  */
-public record RisultatoStampa(
-		boolean ok,
-		byte[] pdf,
-		String codDominio,
-		String numeroAvviso,
-		String numeroDocumento,
-		String errore) {
+public record RisultatoStampa(boolean ok, byte[] pdf, String nomeFile, String errore) {
 
-	public static RisultatoStampa ok(byte[] pdf, String codDominio, String numeroAvviso, String numeroDocumento) {
-		return new RisultatoStampa(true, pdf, codDominio, numeroAvviso, numeroDocumento, null);
+	public static RisultatoStampa ok(byte[] pdf, String nomeFile) {
+		return new RisultatoStampa(true, pdf, nomeFile, null);
 	}
 
 	public static RisultatoStampa ko(String errore) {
-		return new RisultatoStampa(false, null, null, null, null, errore);
+		return new RisultatoStampa(false, null, null, errore);
 	}
 }
