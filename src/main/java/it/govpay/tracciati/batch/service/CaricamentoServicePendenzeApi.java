@@ -23,7 +23,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 import org.springframework.stereotype.Service;
 
@@ -53,9 +52,6 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 
 	/** Campi della riga che non fanno parte del corpo della richiesta v2. */
 	private static final List<String> CAMPI_NON_INVIATI = List.of("idA2A", "idPendenza", "nome", "dataCaricamento");
-
-	/** Risposte il cui motivo e' riportato cosi' com'e' nell'esito. */
-	private static final Set<Integer> RIFIUTI = Set.of(400, 403, 404, 409, 422);
 
 	/** Campi dell'avviso riportati nell'esito di un inserimento riuscito, nell'ordine dell'esito. */
 	private static final List<String> CAMPI_AVVISO = List.of("stato", "importo", "idDominio", "numeroAvviso",
@@ -163,39 +159,9 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 				.build();
 	}
 
-	/**
-	 * Esito di una risposta non positiva: con il codice di esito se indicato da pendenze-api,
-	 * altrimenti con quello generico della classe di errore.
-	 */
+	/** Esito di una risposta non positiva, con le informazioni dell'applicazione e della pendenza. */
 	private EsitoCaricamento rifiuto(RispostaPendenze risposta, Long idApplicazione, String idPendenza) {
-		Optional<JsonNode> problema = leggi(risposta.body());
-		Optional<String> motivo = problema.map(CaricamentoServicePendenzeApi::descrizione).filter(d -> !d.isBlank());
-		String codice = problema.map(n -> testo(n, "codice")).orElse(null);
-		EsitoCaricamento esito;
-		if (codice != null) {
-			JsonNode n = problema.get();
-			esito = EsitoCaricamento.ko(codice, new FaultEsito(testo(n, "categoria"), codice, testo(n, "descrizione"),
-					motivo.orElse("Richiesta rifiutata da govpay-pendenze-api (HTTP " + risposta.stato() + ")")));
-		} else {
-			esito = EsitoCaricamento.ko(fault(risposta.stato(), dettaglioNegativo(risposta.stato(), motivo)));
-		}
-		return identificato(esito, idApplicazione, idPendenza);
-	}
-
-	private static FaultEsito fault(int stato, String dettaglio) {
-		if (!RIFIUTI.contains(stato)) {
-			return FaultEsito.erroreInterno(dettaglio);
-		}
-		return stato == 403 ? FaultEsito.nonAutorizzato(dettaglio) : FaultEsito.richiestaNonValida(dettaglio);
-	}
-
-	private static String dettaglioNegativo(int stato, Optional<String> motivo) {
-		if (RIFIUTI.contains(stato)) {
-			return motivo.orElse("Richiesta rifiutata da govpay-pendenze-api (HTTP " + stato + ")");
-		}
-		String dettaglio = "govpay-pendenze-api ha risposto HTTP " + stato
-				+ motivo.map(m -> ": " + m).orElse("");
-		return stato >= 500 ? "Esito incerto, l'operazione potrebbe essere stata eseguita: " + dettaglio : dettaglio;
+		return identificato(RifiutoPendenzeApi.esito(risposta, this.objectMapper), idApplicazione, idPendenza);
 	}
 
 	private static EsitoCaricamento identificato(EsitoCaricamento esito, Long idApplicazione, String idPendenza) {
@@ -222,16 +188,6 @@ public class CaricamentoServicePendenzeApi implements CaricamentoService {
 			}
 		}
 		return avviso;
-	}
-
-	/** {@code detail} del problema (RFC 7807) della risposta; {@code title} se manca il dettaglio. */
-	private static String descrizione(JsonNode problema) {
-		String dettaglio = testo(problema, "detail");
-		if (dettaglio != null) {
-			return dettaglio;
-		}
-		String titolo = testo(problema, "title");
-		return titolo == null ? "" : titolo;
 	}
 
 	private static String testo(JsonNode nodo, String campo) {

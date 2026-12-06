@@ -41,9 +41,13 @@ import it.govpay.tracciati.batch.entity.TipoOperazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
 import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.stampe.PianificazioneStampe;
+import it.govpay.tracciati.batch.step.caricamento.VersioneTracciato;
 import tools.jackson.core.StreamWriteFeature;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Produzione dell'esito dell'elaborazione di un tracciato, a partire dalle {@link Operazione}
@@ -100,6 +104,9 @@ public class ProduzioneEsitoService {
 	}
 
 	private byte[] esitoJson(Tracciato tracciato) {
+		if (VersioneTracciato.di(tracciato, this.objectMapper) == VersioneTracciato.V3) {
+			return esitoV3(tracciato);
+		}
 		EsitoTracciatoPendenze esito = new EsitoTracciatoPendenze();
 		esito.setIdTracciato(tracciato.getFileNameRichiesta());
 		List<EsitoOperazionePendenza> inserimenti = new ArrayList<>();
@@ -114,6 +121,22 @@ public class ProduzioneEsitoService {
 		});
 		esito.setInserimenti(inserimenti);
 		esito.setAnnullamenti(annullamenti);
+		return this.objectMapper.writer()
+				.with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+				.writeValueAsBytes(esito);
+	}
+
+	/**
+	 * Esito di un tracciato v3: {@code {idTracciato, versione, operazioni}}, con un elemento per
+	 * operazione, nell'ordine del file, come registrato in {@code dati_risposta}.
+	 */
+	private byte[] esitoV3(Tracciato tracciato) {
+		ObjectNode esito = this.objectMapper.createObjectNode();
+		esito.put("idTracciato", tracciato.getFileNameRichiesta());
+		esito.put("versione", 3);
+		ArrayNode operazioni = esito.putArray("operazioni");
+		ObjectReader lettore = this.objectMapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+		forEachOperazione(tracciato.getId(), op -> operazioni.add(lettore.readTree(op.getDatiRisposta())));
 		return this.objectMapper.writer()
 				.with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
 				.writeValueAsBytes(esito);

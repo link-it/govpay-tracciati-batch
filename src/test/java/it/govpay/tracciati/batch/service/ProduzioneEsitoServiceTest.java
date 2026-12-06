@@ -118,4 +118,52 @@ class ProduzioneEsitoServiceTest {
 		assertTrue(esito.contains("ADD;ESEGUITO_OK;" + descrizione(1)),
 				"deve contenere la riga trasformata dell'operazione, con la descrizione intera");
 	}
+
+	@Test
+	void esitoJsonV3RiportaLeOperazioniNellOrdineDelFile() {
+		Tracciato tracciato = Tracciato.builder().id(1L).formato(FormatoTracciato.JSON)
+				.fileNameRichiesta("tracciato.json")
+				.rawRichiesta("{\"versione\":3,\"idDominio\":\"12345678901\",\"operazioni\":[]}"
+						.getBytes(StandardCharsets.UTF_8))
+				.build();
+		when(this.operazioneRepository.findByIdTracciatoOrderByLineaElaborazioneAsc(eq(1L), any(Pageable.class)))
+				.thenReturn(List.of(
+						v3(1, "ADD_POSIZIONE", "ESEGUITO", "{\"idPosizioneDebitoria\":\"A1\",\"importo\":12345678.90}"),
+						v3(2, "ANNULLA_PEND", "SCARTATO", null)));
+
+		this.service.produciEsito(tracciato, null);
+
+		assertEquals("esito_tracciato.json", tracciato.getFileNameEsito());
+		tools.jackson.databind.JsonNode esito = this.objectMapper.readTree(tracciato.getRawEsito());
+		assertEquals("tracciato.json", esito.path("idTracciato").asString());
+		assertEquals(3, esito.path("versione").asInt());
+		assertEquals(2, esito.path("operazioni").size());
+		assertEquals("op-1", esito.path("operazioni").get(0).path("id").asString());
+		assertEquals("A1", esito.path("operazioni").get(0).path("dati").path("idPosizioneDebitoria").asString());
+		assertEquals("SCARTATO", esito.path("operazioni").get(1).path("stato").asString());
+		assertTrue(new String(tracciato.getRawEsito(), StandardCharsets.UTF_8).contains("\"importo\":12345678.90"));
+		assertTrue(esito.path("inserimenti").isMissingNode());
+	}
+
+	@Test
+	void esitoJsonSenzaVersioneRestaV2() {
+		Tracciato tracciato = Tracciato.builder().id(1L).formato(FormatoTracciato.JSON)
+				.fileNameRichiesta("t.json").rawRichiesta("{\"inserimenti\":[]}".getBytes(StandardCharsets.UTF_8))
+				.build();
+		when(this.operazioneRepository.findByIdTracciatoOrderByLineaElaborazioneAsc(eq(1L), any(Pageable.class)))
+				.thenReturn(List.of());
+
+		this.service.produciEsito(tracciato, null);
+
+		assertTrue(this.objectMapper.readTree(tracciato.getRawEsito()).has("inserimenti"));
+	}
+
+	private Operazione v3(long linea, String tipo, String stato, String dati) {
+		return Operazione.builder().lineaElaborazione(linea).tipoOperazione(TipoOperazione.valueOf(tipo))
+				.stato(StatoOperazione.ESEGUITO_OK)
+				.datiRisposta(("{\"id\":\"op-" + linea + "\",\"tipo\":\"" + tipo + "\",\"numero\":" + linea
+						+ ",\"stato\":\"" + stato + "\"" + (dati == null ? "" : ",\"dati\":" + dati) + "}")
+						.getBytes(StandardCharsets.UTF_8))
+				.build();
+	}
 }

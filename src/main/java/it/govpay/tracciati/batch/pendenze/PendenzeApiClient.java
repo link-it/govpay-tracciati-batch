@@ -117,6 +117,17 @@ public class PendenzeApiClient {
 		return stampa(personalizzazione, operatore, PATH_STAMPA_POSIZIONE, idA2A, idPosizioneDebitoria, idDebitore);
 	}
 
+	/**
+	 * Chiamata alle API v3 con risposta JSON: {@code corpo} e' null per GET e DELETE; con PATCH il
+	 * corpo e' un JSON Patch. {@code path} e' relativo all'URL base v3.
+	 */
+	public RispostaPendenze v3(HttpMethod metodo, Object corpo, String operatore, String path,
+			Object... variabili) {
+		return invia(configurato(this.stampe, "v3-base-url"), metodo,
+				metodo == HttpMethod.PATCH ? JSON_PATCH : MediaType.APPLICATION_JSON, MediaType.APPLICATION_JSON,
+				corpo, operatore, path, variabili);
+	}
+
 	private RispostaPendenze scrivi(HttpMethod metodo, String idA2A, String idPendenza, Object corpo,
 			String operatore) {
 		return invia(configurato(this.scritture, "base-url"), metodo,
@@ -139,18 +150,19 @@ public class PendenzeApiClient {
 
 	private RispostaPendenze invia(RestClient client, HttpMethod metodo, MediaType contenuto, MediaType atteso,
 			Object corpo, String operatore, String path, Object... variabili) {
-		byte[] json = this.objectMapper.writer()
-				.with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
-				.writeValueAsBytes(corpo);
 		try {
-			return client.method(metodo)
+			RestClient.RequestBodySpec richiesta = client.method(metodo)
 					.uri(path, variabili)
 					.headers(headers -> impostaOperatore(headers, operatore))
 					.contentType(contenuto)
-					.accept(atteso, MediaType.APPLICATION_PROBLEM_JSON)
-					.body(json)
-					.exchange((request, response) -> new RispostaPendenze(response.getStatusCode().value(),
-							leggi(response.getBody())));
+					.accept(atteso, MediaType.APPLICATION_PROBLEM_JSON);
+			if (corpo != null) {
+				richiesta = richiesta.body(this.objectMapper.writer()
+						.with(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
+						.writeValueAsBytes(corpo));
+			}
+			return richiesta.exchange((request, response) -> new RispostaPendenze(response.getStatusCode().value(),
+					leggi(response.getBody())));
 		} catch (RestClientException e) {
 			if (connessioneFallita(e)) {
 				throw new PendenzeApiSenzaRispostaException("govpay-pendenze-api non raggiungibile: " + e.getMessage(),
