@@ -54,12 +54,16 @@ import it.govpay.tracciati.batch.service.FinalizzazioneTracciatoService;
 import it.govpay.tracciati.batch.service.ProduzioneEsitoService;
 import it.govpay.tracciati.batch.service.OperatoreTracciato;
 import it.govpay.tracciati.batch.stampe.PianificazioneStampe;
+import it.govpay.tracciati.batch.stampe.PianificazioneStampeV3;
 import it.govpay.tracciati.batch.stampe.PianoStampe;
 import it.govpay.tracciati.batch.stampe.RichiestaAvviso;
 import it.govpay.tracciati.batch.stampe.StampaAvvisoService;
 import it.govpay.tracciati.batch.stampe.ZipStampeBuilder;
 import it.govpay.tracciati.batch.stampe.ZipStampeStore;
 import it.govpay.tracciati.batch.step.caricamento.EsecuzioneCaricamento;
+import it.govpay.tracciati.batch.step.caricamento.EsecuzioneCaricamentoV3;
+import it.govpay.tracciati.batch.step.caricamento.TracciatoV3Reader;
+import it.govpay.tracciati.batch.step.caricamento.VersioneTracciato;
 import it.govpay.tracciati.batch.step.caricamento.JsonTracciatoItemReader;
 import it.govpay.tracciati.batch.dto.EsitoCsvTemplate;
 import it.govpay.tracciati.batch.dto.TemplateCsv;
@@ -128,10 +132,17 @@ public class BatchJobConfiguration {
 
 	@Bean
 	public Step caricamentoPendenzeStep(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			EsecuzioneCaricamento esecuzioneCaricamento, SimpleAsyncTaskExecutor caricamentoTaskExecutor,
+			EsecuzioneCaricamento esecuzioneCaricamento, EsecuzioneCaricamentoV3 esecuzioneCaricamentoV3,
+			SimpleAsyncTaskExecutor caricamentoTaskExecutor,
 			RisoluzioneTemplateCsv risoluzioneTemplateCsv, TrasformazioneCsvService trasformazioneCsvService) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
+				if (versione(context.getTracciato(), objectMapper) == VersioneTracciato.V3) {
+					esecuzioneCaricamentoV3.esegui(context.getTracciato(), context.getBeanDati(),
+							new TracciatoV3Reader(objectMapper).leggi(context.getTracciato()),
+							caricamentoTaskExecutor);
+					return RepeatStatus.FINISHED;
+				}
 				List<RigaTracciato> righe = context.getTracciato().getFormato() == FormatoTracciato.CSV
 						? righeCsv(context, new CsvTracciatoItemReader(objectMapper, trasformazioneCsvService),
 								risoluzioneTemplateCsv)
@@ -143,6 +154,13 @@ public class BatchJobConfiguration {
 		};
 		return new StepBuilder("caricamentoPendenzeStep", this.jobRepository)
 				.tasklet(tasklet, this.transactionManager).build();
+	}
+
+	/** Versione dichiarata nel contenuto di un tracciato JSON; rifiuta il tracciato se non e' supportata. */
+	private static VersioneTracciato versione(Tracciato tracciato, ObjectMapper objectMapper) {
+		return tracciato.getFormato() == FormatoTracciato.JSON
+				? VersioneTracciato.di(objectMapper.readTree(tracciato.getRawRichiesta()))
+				: VersioneTracciato.V2;
 	}
 
 	private static List<RigaTracciato> righeJson(ElaborazioneTracciatoContext context, JsonTracciatoItemReader reader) {
@@ -211,15 +229,22 @@ public class BatchJobConfiguration {
 
 	@Bean
 	public Step stampaAvvisiStep(ElaborazioneTracciatoContext context, StampaAvvisoService stampaAvvisoService,
-			PianificazioneStampe pianificazioneStampe, OperatoreTracciato operatoreTracciato,
+			PianificazioneStampe pianificazioneStampe, PianificazioneStampeV3 pianificazioneStampeV3,
+			OperatoreTracciato operatoreTracciato, ObjectMapper objectMapper,
 			SimpleAsyncTaskExecutor stampeTaskExecutor, ZipStampeStore zipStampeStore) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.IN_STAMPA
 					&& context.getBeanDati().isStampaAvvisi()) {
-				PianoStampe piano = pianificazioneStampe.pianifica(context.getTracciato().getId());
+				boolean v3 = VersioneTracciato.di(context.getTracciato(), objectMapper) == VersioneTracciato.V3;
+				PianoStampe piano = v3 ? pianificazioneStampeV3.pianifica(context.getTracciato())
+						: pianificazioneStampe.pianifica(context.getTracciato().getId());
 				String operatore = operatoreTracciato.principal(context.getTracciato());
 				eseguiStampe(context, piano, richiesta -> stampaAvvisoService.stampa(richiesta, operatore),
 						stampeTaskExecutor, zipStampeStore);
+				if (v3) {
+					context.getBeanDati().setNumStampeTotali(
+							context.getBeanDati().getNumStampeOk() + context.getBeanDati().getNumStampeKo());
+				}
 			}
 			return RepeatStatus.FINISHED;
 		};

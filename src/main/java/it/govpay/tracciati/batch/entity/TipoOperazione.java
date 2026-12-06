@@ -26,5 +26,22 @@ public enum TipoOperazione {
 	/** Annullamento pendenza. */
 	DEL,
 	INC,
-	N_V
+	N_V,
+
+	/** Creazione di una posizione debitoria con debitori, opzioni e pendenze (tracciato v3). */
+	ADD_POSIZIONE,
+	/** Aggiornamento di descrizione e data di pubblicazione della posizione. */
+	PATCH_POSIZIONE,
+	ADD_DEBITORE,
+	PATCH_DEBITORE,
+	DEL_DEBITORE,
+	ADD_OPZIONE,
+	ANNULLA_OPZIONE,
+	RIPR_OPZIONE,
+	/** Notifica SEND dell'opzione di pagamento. */
+	SEND_OPZIONE,
+	ADD_PENDENZA,
+	PUT_PENDENZA,
+	ANNULLA_PEND,
+	RIPR_PEND
 }

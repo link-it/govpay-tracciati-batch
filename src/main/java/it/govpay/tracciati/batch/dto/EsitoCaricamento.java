@@ -39,6 +39,8 @@ public class EsitoCaricamento {
 	private Long idApplicazione;
 	/** Avviso di un inserimento riuscito o {@link FaultEsito} di un'operazione scartata. */
 	private Object dati;
+	/** True se l'operazione potrebbe essere stata eseguita nonostante l'esito negativo. */
+	private boolean incerto;
 
 	public static EsitoCaricamento ko(FaultEsito fault) {
 		return EsitoCaricamento.builder()

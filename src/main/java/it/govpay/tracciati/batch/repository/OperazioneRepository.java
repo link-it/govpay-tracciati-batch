@@ -47,6 +47,10 @@ public interface OperazioneRepository extends JpaRepository<Operazione, Long> {
 	@Query("SELECT o.lineaElaborazione FROM Operazione o WHERE o.idTracciato = :idTracciato")
 	Set<Long> findLineeElaborate(@Param("idTracciato") Long idTracciato);
 
+	/** Linea, stato e dettaglio dell'esito delle operazioni del tracciato, senza i dati di richiesta e risposta. */
+	@Query("SELECT o.lineaElaborazione, o.stato, o.dettaglioEsito FROM Operazione o WHERE o.idTracciato = :idTracciato")
+	List<Object[]> findEsitiLinee(@Param("idTracciato") Long idTracciato);
+
 	/** Numero di operazioni del tracciato per tipo ed esito. */
 	long countByIdTracciatoAndTipoOperazioneAndStato(Long idTracciato, TipoOperazione tipoOperazione,
 			StatoOperazione stato);

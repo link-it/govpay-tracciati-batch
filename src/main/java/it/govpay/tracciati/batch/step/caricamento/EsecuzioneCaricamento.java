@@ -19,12 +19,9 @@
  */
 package it.govpay.tracciati.batch.step.caricamento;
 
-import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 
 import org.springframework.batch.infrastructure.item.Chunk;
 import org.springframework.core.task.AsyncTaskExecutor;
@@ -100,26 +97,8 @@ public class EsecuzioneCaricamento {
 
 	private void eseguiInParallelo(List<List<RigaTracciato>> sequenze, CaricamentoItemWriter writer,
 			AsyncTaskExecutor executor) {
-		int dimensione = this.batchProperties.getCaricamentoChunkSize();
-		List<CompletableFuture<Void>> futures = new ArrayList<>();
-		List<RigaTracciato> lotto = new ArrayList<>();
-		for (int i = 0; i < sequenze.size(); i++) {
-			lotto.addAll(sequenze.get(i));
-			if (lotto.size() >= dimensione || i == sequenze.size() - 1) {
-				List<RigaTracciato> righe = lotto;
-				futures.add(CompletableFuture.runAsync(() -> eseguiLotto(righe, writer), executor));
-				lotto = new ArrayList<>();
-			}
-		}
-		// si attende la fine di tutti i lotti anche se uno fallisce
-		try {
-			CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
-		} catch (CompletionException e) {
-			if (e.getCause() instanceof RuntimeException causa) {
-				throw causa;
-			}
-			throw e;
-		}
+		LottiParalleli.esegui(sequenze, this.batchProperties.getCaricamentoChunkSize(),
+				lotto -> eseguiLotto(lotto, writer), executor);
 	}
 
 	private void eseguiLotto(List<RigaTracciato> righe, CaricamentoItemWriter writer) {
