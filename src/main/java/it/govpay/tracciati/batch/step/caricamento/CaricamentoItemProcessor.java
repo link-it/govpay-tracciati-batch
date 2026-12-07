@@ -22,24 +22,24 @@ package it.govpay.tracciati.batch.step.caricamento;
 import org.springframework.batch.infrastructure.item.ItemProcessor;
 import org.springframework.stereotype.Component;
 
-import it.govpay.tracciati.batch.dto.PendenzaPost;
 import it.govpay.tracciati.batch.dto.RigaTracciato;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
- * Validazione di base di una riga del tracciato prima del caricamento.
+ * Verifica che la riga identifichi la pendenza ({@code idA2A} e {@code idPendenza}). La
+ * validazione del contenuto e' delle API che la ricevono.
  *
- * <p>La riga viene sempre propagata al writer: se non valida, viene marcata con un messaggio di
- * errore ({@link RigaTracciato#getErrore()}) e il writer registrerà l'operazione con esito KO
- * (coerentemente con la procedura legacy, che prosegue accumulando gli esiti).</p>
- *
- * <p>Nota: la validazione applicativa completa della pendenza (equivalente a
- * {@code PendenzaPostValidator}) sarà integrata insieme alla logica di caricamento (Punto 5c).</p>
+ * <p>La riga viene sempre propagata: se non valida, porta un messaggio di errore
+ * ({@link RigaTracciato#getErrore()}) e l'operazione e' registrata con esito KO.</p>
  */
 @Component
 public class CaricamentoItemProcessor implements ItemProcessor<RigaTracciato, RigaTracciato> {
 
 	@Override
 	public RigaTracciato process(RigaTracciato item) {
+		if (!item.isValida()) {
+			return item;
+		}
 		switch (item.getTipoOperazione()) {
 		case ADD:
 			validaInserimento(item);
@@ -55,28 +55,22 @@ public class CaricamentoItemProcessor implements ItemProcessor<RigaTracciato, Ri
 	}
 
 	private void validaInserimento(RigaTracciato item) {
-		PendenzaPost pendenza = item.getPendenza();
+		ObjectNode pendenza = item.getPendenza();
 		if (pendenza == null) {
 			item.setErrore("Pendenza assente");
-			return;
-		}
-		if (isBlank(pendenza.getIdPendenza())) {
+		} else if (isBlank(pendenza.path("idA2A").asString(""))) {
+			item.setErrore("idA2A obbligatorio");
+		} else if (isBlank(pendenza.path("idPendenza").asString(""))) {
 			item.setErrore("idPendenza obbligatorio");
-			return;
-		}
-		boolean importoAssente = pendenza.getImporto() == null;
-		boolean vociAssenti = pendenza.getVoci() == null || pendenza.getVoci().isEmpty();
-		if (importoAssente && vociAssenti) {
-			item.setErrore("Indicare l'importo della pendenza o almeno una voce");
 		}
 	}
 
 	private void validaAnnullamento(RigaTracciato item) {
 		if (item.getAnnullamento() == null) {
 			item.setErrore("Annullamento assente");
-			return;
-		}
-		if (isBlank(item.getAnnullamento().getIdPendenza())) {
+		} else if (isBlank(item.getAnnullamento().getIdA2A())) {
+			item.setErrore("idA2A obbligatorio per l'annullamento");
+		} else if (isBlank(item.getAnnullamento().getIdPendenza())) {
 			item.setErrore("idPendenza obbligatorio per l'annullamento");
 		}
 	}

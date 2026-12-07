@@ -72,8 +72,8 @@ class ZipStampeStoreJdbcTest {
 	void scriveLoZipSuZipStampe() throws Exception {
 		long byteScritti = this.store.scrivi(ID_TRACCIATO, destinazione -> {
 			ZipStampeBuilder builder = new ZipStampeBuilder(destinazione);
-			builder.aggiungi(RisultatoStampa.ok(PDF, "D01", "AV1", null));
-			builder.aggiungi(RisultatoStampa.ok(PDF, "D01", "AV2", null));
+			builder.aggiungi(RisultatoStampa.ok(PDF, "D01_AV1"));
+			builder.aggiungi(RisultatoStampa.ok(PDF, "D01_AV2"));
 			builder.chiudi();
 		});
 

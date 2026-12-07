@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,7 +39,6 @@ import org.springframework.batch.infrastructure.repeat.RepeatStatus;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 
 import it.govpay.tracciati.batch.Costanti;
@@ -48,20 +48,28 @@ import it.govpay.tracciati.batch.dto.TracciatoPendenza;
 import it.govpay.tracciati.batch.entity.FormatoTracciato;
 import it.govpay.tracciati.batch.entity.StatoElaborazione;
 import it.govpay.tracciati.batch.entity.Tracciato;
-import it.govpay.tracciati.batch.entity.Versamento;
 import it.govpay.tracciati.batch.listener.BatchExecutionRecapListener;
-import it.govpay.tracciati.batch.repository.OperazioneRepository;
 import it.govpay.tracciati.batch.repository.TracciatoRepository;
-import it.govpay.tracciati.batch.repository.VersamentoRepository;
-import it.govpay.tracciati.batch.service.CaricamentoService;
 import it.govpay.tracciati.batch.service.FinalizzazioneTracciatoService;
 import it.govpay.tracciati.batch.service.ProduzioneEsitoService;
+import it.govpay.tracciati.batch.service.OperatoreTracciato;
+import it.govpay.tracciati.batch.stampe.PianificazioneStampe;
+import it.govpay.tracciati.batch.stampe.PianificazioneStampeV3;
+import it.govpay.tracciati.batch.stampe.PianoStampe;
+import it.govpay.tracciati.batch.stampe.RichiestaAvviso;
 import it.govpay.tracciati.batch.stampe.StampaAvvisoService;
 import it.govpay.tracciati.batch.stampe.ZipStampeBuilder;
 import it.govpay.tracciati.batch.stampe.ZipStampeStore;
-import it.govpay.tracciati.batch.step.caricamento.CaricamentoItemProcessor;
-import it.govpay.tracciati.batch.step.caricamento.CaricamentoItemWriter;
+import it.govpay.tracciati.batch.step.caricamento.EsecuzioneCaricamento;
+import it.govpay.tracciati.batch.step.caricamento.EsecuzioneCaricamentoV3;
+import it.govpay.tracciati.batch.step.caricamento.TracciatoV3Reader;
+import it.govpay.tracciati.batch.step.caricamento.VersioneTracciato;
 import it.govpay.tracciati.batch.step.caricamento.JsonTracciatoItemReader;
+import it.govpay.tracciati.batch.dto.EsitoCsvTemplate;
+import it.govpay.tracciati.batch.dto.TemplateCsv;
+import it.govpay.tracciati.batch.service.RisoluzioneTemplateCsv;
+import it.govpay.tracciati.batch.service.TrasformazioneCsvService;
+import it.govpay.tracciati.batch.step.caricamento.CsvTracciatoItemReader;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -124,12 +132,23 @@ public class BatchJobConfiguration {
 
 	@Bean
 	public Step caricamentoPendenzeStep(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			CaricamentoItemProcessor caricamentoItemProcessor, CaricamentoService caricamentoService,
-			OperazioneRepository operazioneRepository, SimpleAsyncTaskExecutor caricamentoTaskExecutor) {
+			EsecuzioneCaricamento esecuzioneCaricamento, EsecuzioneCaricamentoV3 esecuzioneCaricamentoV3,
+			SimpleAsyncTaskExecutor caricamentoTaskExecutor,
+			RisoluzioneTemplateCsv risoluzioneTemplateCsv, TrasformazioneCsvService trasformazioneCsvService) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
-				eseguiCaricamento(context, objectMapper, caricamentoItemProcessor, caricamentoService,
-						operazioneRepository, caricamentoTaskExecutor);
+				if (versione(context.getTracciato(), objectMapper) == VersioneTracciato.V3) {
+					esecuzioneCaricamentoV3.esegui(context.getTracciato(), context.getBeanDati(),
+							new TracciatoV3Reader(objectMapper).leggi(context.getTracciato()),
+							caricamentoTaskExecutor);
+					return RepeatStatus.FINISHED;
+				}
+				List<RigaTracciato> righe = context.getTracciato().getFormato() == FormatoTracciato.CSV
+						? righeCsv(context, new CsvTracciatoItemReader(objectMapper, trasformazioneCsvService),
+								risoluzioneTemplateCsv)
+						: righeJson(context, new JsonTracciatoItemReader(objectMapper));
+				esecuzioneCaricamento.esegui(context.getTracciato(), context.getBeanDati(), righe,
+						caricamentoTaskExecutor);
 			}
 			return RepeatStatus.FINISHED;
 		};
@@ -137,72 +156,58 @@ public class BatchJobConfiguration {
 				.tasklet(tasklet, this.transactionManager).build();
 	}
 
-	/**
-	 * Caricamento delle pendenze del tracciato in lotti paralleli (dimensione lotto e pool da
-	 * properties), come i {@code CaricamentoTracciatoThread} della procedura legacy. Reader e writer
-	 * sono costruiti sul thread principale (accesso al contesto {@code @JobScope}); i lotti vengono
-	 * processati sui thread del pool usando solo componenti singleton, evitando l'accesso agli scope
-	 * job/step dai thread worker.
-	 */
-	private void eseguiCaricamento(ElaborazioneTracciatoContext context, ObjectMapper objectMapper,
-			CaricamentoItemProcessor processor, CaricamentoService caricamentoService,
-			OperazioneRepository operazioneRepository, SimpleAsyncTaskExecutor executor) {
-		Tracciato tracciato = context.getTracciato();
-		TracciatoPendenza beanDati = context.getBeanDati();
-		if (tracciato.getFormato() == FormatoTracciato.CSV) {
-			// TODO(anagrafica): risoluzione del template CSV di richiesta dal tipo versamento/dominio (seam)
-			throw new UnsupportedOperationException(
-					"Risoluzione del template CSV di richiesta non ancora implementata (dipende dall'anagrafica dominio/tipo versamento)");
-		}
+	/** Versione dichiarata nel contenuto di un tracciato JSON; rifiuta il tracciato se non e' supportata. */
+	private static VersioneTracciato versione(Tracciato tracciato, ObjectMapper objectMapper) {
+		return tracciato.getFormato() == FormatoTracciato.JSON
+				? VersioneTracciato.di(objectMapper.readTree(tracciato.getRawRichiesta()))
+				: VersioneTracciato.V2;
+	}
 
-		JsonTracciatoItemReader reader = new JsonTracciatoItemReader(objectMapper);
-		reader.bind(tracciato, beanDati);
-		CaricamentoItemWriter writer = new CaricamentoItemWriter(caricamentoService, operazioneRepository);
-		writer.bind(tracciato, beanDati);
-
+	private static List<RigaTracciato> righeJson(ElaborazioneTracciatoContext context, JsonTracciatoItemReader reader) {
+		reader.bind(context.getTracciato(), context.getBeanDati());
 		List<RigaTracciato> righe = new ArrayList<>();
 		RigaTracciato riga;
 		while ((riga = reader.read()) != null) {
 			righe.add(riga);
 		}
-
-		int lotto = this.batchProperties.getCaricamentoChunkSize();
-		List<CompletableFuture<Void>> futures = new ArrayList<>();
-		for (int i = 0; i < righe.size(); i += lotto) {
-			List<RigaTracciato> sottoInsieme = List.copyOf(righe.subList(i, Math.min(i + lotto, righe.size())));
-			futures.add(CompletableFuture.runAsync(() -> elaboraLotto(processor, writer, sottoInsieme), executor));
-		}
-		CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();
+		return righe;
 	}
 
-	private void elaboraLotto(CaricamentoItemProcessor processor, CaricamentoItemWriter writer, List<RigaTracciato> righe) {
-		try {
-			List<RigaTracciato> elaborate = new ArrayList<>(righe.size());
-			for (RigaTracciato riga : righe) {
-				elaborate.add(processor.process(riga));
-			}
-			writer.write(new org.springframework.batch.infrastructure.item.Chunk<>(elaborate));
-		} catch (Exception e) {
-			throw new java.util.concurrent.CompletionException(e);
+	private static List<RigaTracciato> righeCsv(ElaborazioneTracciatoContext context, CsvTracciatoItemReader reader,
+			RisoluzioneTemplateCsv risoluzioneTemplateCsv) {
+		reader.bind(context.getTracciato(), context.getBeanDati(),
+				risoluzioneTemplateCsv.risolvi(context.getTracciato()).richiesta());
+		List<RigaTracciato> righe = new ArrayList<>();
+		RigaTracciato riga;
+		while ((riga = reader.read()) != null) {
+			righe.add(riga);
 		}
+		return righe;
 	}
 
 	// ── Step 2: produzione esito ────────────────────────────────────────────
 
 	@Bean
 	public Step produzioneEsitoStep(ElaborazioneTracciatoContext context, ProduzioneEsitoService produzioneEsitoService,
-			TracciatoRepository tracciatoRepository) {
+			TracciatoRepository tracciatoRepository, RisoluzioneTemplateCsv risoluzioneTemplateCsv) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.ELABORAZIONE) {
 				Tracciato tracciato = context.getTracciato();
-				// TODO(anagrafica): per i tracciati CSV passare il template di risposta risolto
-				produzioneEsitoService.produciEsito(tracciato, null);
+				produzioneEsitoService.produciEsito(tracciato, templateRisposta(tracciato, risoluzioneTemplateCsv));
 				tracciatoRepository.save(tracciato);
 			}
 			return RepeatStatus.FINISHED;
 		};
 		return new StepBuilder("produzioneEsitoStep", this.jobRepository)
 				.tasklet(tasklet, this.transactionManager).build();
+	}
+
+	private static EsitoCsvTemplate templateRisposta(Tracciato tracciato, RisoluzioneTemplateCsv risoluzione) {
+		if (tracciato.getFormato() != FormatoTracciato.CSV) {
+			return null;
+		}
+		TemplateCsv template = risoluzione.risolvi(tracciato);
+		return new EsitoCsvTemplate(template.intestazione(), template.risposta());
 	}
 
 	// ── Step 3: chiusura caricamento (stato dettaglio + IN_STAMPA/COMPLETATO) ─
@@ -224,12 +229,22 @@ public class BatchJobConfiguration {
 
 	@Bean
 	public Step stampaAvvisiStep(ElaborazioneTracciatoContext context, StampaAvvisoService stampaAvvisoService,
-			VersamentoRepository versamentoRepository, SimpleAsyncTaskExecutor stampeTaskExecutor,
-			ZipStampeStore zipStampeStore) {
+			PianificazioneStampe pianificazioneStampe, PianificazioneStampeV3 pianificazioneStampeV3,
+			OperatoreTracciato operatoreTracciato, ObjectMapper objectMapper,
+			SimpleAsyncTaskExecutor stampeTaskExecutor, ZipStampeStore zipStampeStore) {
 		Tasklet tasklet = (contribution, chunkContext) -> {
 			if (context.isPresente() && context.getTracciato().getStato() == StatoElaborazione.IN_STAMPA
 					&& context.getBeanDati().isStampaAvvisi()) {
-				eseguiStampe(context, stampaAvvisoService, versamentoRepository, stampeTaskExecutor, zipStampeStore);
+				boolean v3 = VersioneTracciato.di(context.getTracciato(), objectMapper) == VersioneTracciato.V3;
+				PianoStampe piano = v3 ? pianificazioneStampeV3.pianifica(context.getTracciato())
+						: pianificazioneStampe.pianifica(context.getTracciato().getId());
+				String operatore = operatoreTracciato.principal(context.getTracciato());
+				eseguiStampe(context, piano, richiesta -> stampaAvvisoService.stampa(richiesta, operatore),
+						stampeTaskExecutor, zipStampeStore);
+				if (v3) {
+					context.getBeanDati().setNumStampeTotali(
+							context.getBeanDati().getNumStampeOk() + context.getBeanDati().getNumStampeKo());
+				}
 			}
 			return RepeatStatus.FINISHED;
 		};
@@ -239,20 +254,21 @@ public class BatchJobConfiguration {
 
 	/**
 	 * Produce gli avvisi e li aggrega nello ZIP, che viene scritto direttamente sulla colonna
-	 * {@code tracciati.zip_stampe} senza copia in memoria (come nella procedura legacy).
+	 * {@code tracciati.zip_stampe} senza copia in memoria (come nella procedura legacy). Le stampe
+	 * sono contate per pendenza; quelle senza numero avviso sono contate come riuscite.
 	 */
-	private void eseguiStampe(ElaborazioneTracciatoContext context, StampaAvvisoService stampaAvvisoService,
-			VersamentoRepository versamentoRepository, SimpleAsyncTaskExecutor stampeTaskExecutor,
+	private void eseguiStampe(ElaborazioneTracciatoContext context, PianoStampe piano,
+			Function<RichiestaAvviso, RisultatoStampa> stampa, SimpleAsyncTaskExecutor stampeTaskExecutor,
 			ZipStampeStore zipStampeStore) {
 		Tracciato tracciato = context.getTracciato();
 		TracciatoPendenza beanDati = context.getBeanDati();
-		AtomicLong ok = new AtomicLong();
-		AtomicLong ko = new AtomicLong();
+		AtomicLong ok = new AtomicLong(piano.senzaAvviso());
+		AtomicLong ko = new AtomicLong(piano.nonTrovate());
 		AtomicInteger avvisiNelloZip = new AtomicInteger();
 
 		long byteScritti = zipStampeStore.scrivi(tracciato.getId(), destinazione -> {
 			ZipStampeBuilder zipBuilder = new ZipStampeBuilder(destinazione);
-			aggregaStampe(tracciato, zipBuilder, stampaAvvisoService, versamentoRepository, stampeTaskExecutor, ok, ko);
+			aggregaStampe(piano.richieste(), zipBuilder, stampa, stampeTaskExecutor, ok, ko);
 			zipBuilder.chiudi();
 			avvisiNelloZip.set(zipBuilder.getNumeroPdf());
 		});
@@ -267,35 +283,31 @@ public class BatchJobConfiguration {
 	 * Produce i PDF in parallelo (lotti da {@code stampeChunkSize} sul pool stampe) e li aggiunge allo
 	 * ZIP in modo sequenziale (lo ZIP non è thread-safe), come nella procedura legacy.
 	 */
-	private void aggregaStampe(Tracciato tracciato, ZipStampeBuilder zipBuilder,
-			StampaAvvisoService stampaAvvisoService, VersamentoRepository versamentoRepository,
-			SimpleAsyncTaskExecutor stampeTaskExecutor, AtomicLong ok, AtomicLong ko) throws IOException {
+	private void aggregaStampe(List<RichiestaAvviso> richieste, ZipStampeBuilder zipBuilder,
+			Function<RichiestaAvviso, RisultatoStampa> stampa, SimpleAsyncTaskExecutor stampeTaskExecutor,
+			AtomicLong ok, AtomicLong ko) throws IOException {
 		int lotto = this.batchProperties.getStampeChunkSize();
-		int pagina = 0;
-		List<Versamento> versamenti;
-		do {
-			versamenti = versamentoRepository.findVersamentiDaStampare(tracciato.getId(), PageRequest.of(pagina, PAGE_SIZE_STAMPE));
+		for (int inizio = 0; inizio < richieste.size(); inizio += PAGE_SIZE_STAMPE) {
+			List<RichiestaAvviso> pagina = richieste.subList(inizio,
+					Math.min(inizio + PAGE_SIZE_STAMPE, richieste.size()));
 
 			// produzione PDF in parallelo per lotti
 			List<CompletableFuture<List<RisultatoStampa>>> futures = new ArrayList<>();
-			for (int i = 0; i < versamenti.size(); i += lotto) {
-				List<Versamento> sottoInsieme = List.copyOf(versamenti.subList(i, Math.min(i + lotto, versamenti.size())));
-				futures.add(CompletableFuture.supplyAsync(
-						() -> sottoInsieme.stream().map(stampaAvvisoService::stampa).toList(), stampeTaskExecutor));
+			for (int i = 0; i < pagina.size(); i += lotto) {
+				List<RichiestaAvviso> sottoInsieme = List.copyOf(pagina.subList(i, Math.min(i + lotto, pagina.size())));
+				futures.add(CompletableFuture.supplyAsync(() -> sottoInsieme.stream().map(stampa).toList(),
+						stampeTaskExecutor));
 			}
 			// aggregazione sequenziale nello ZIP
+			int posizione = 0;
 			for (CompletableFuture<List<RisultatoStampa>> future : futures) {
 				for (RisultatoStampa risultato : future.join()) {
-					if (risultato.ok()) {
-						ok.incrementAndGet();
-					} else {
-						ko.incrementAndGet();
-					}
+					int pendenze = pagina.get(posizione++).pendenze();
+					(risultato.ok() ? ok : ko).addAndGet(pendenze);
 					zipBuilder.aggiungi(risultato);
 				}
 			}
-			pagina++;
-		} while (versamenti.size() == PAGE_SIZE_STAMPE);
+		}
 	}
 
 	// ── Step 5: finalizzazione (COMPLETATO dopo la stampa) ───────────────────

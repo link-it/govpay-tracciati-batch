@@ -19,21 +19,33 @@
  */
 package it.govpay.tracciati.batch.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonPropertyOrder;
+
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import tools.jackson.databind.JsonNode;
 
-/** Esito dell'elaborazione di una singola operazione, per l'esito JSON del tracciato. */
+/**
+ * Esito di una singola operazione, registrato in {@code operazioni.dati_risposta} e riportato
+ * nell'esito JSON del tracciato. {@code dati} contiene l'avviso di un inserimento riuscito o il
+ * {@link FaultEsito} di un'operazione scartata.
+ */
 @Data
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
+@JsonInclude(JsonInclude.Include.NON_NULL)
+@JsonPropertyOrder({ "idA2A", "idPendenza", "tipoOperazione", "stato", "esito", "descrizioneEsito", "numero", "dati" })
 public class EsitoOperazionePendenza {
-	private long numero;
+	private String idA2A;
+	private String idPendenza;
 	private String tipoOperazione;
 	private String stato;
+	private String esito;
 	private String descrizioneEsito;
-	private String codVersamentoEnte;
-	private String iuv;
+	private long numero;
+	private JsonNode dati;
 }

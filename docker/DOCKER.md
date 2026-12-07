@@ -83,9 +83,9 @@ L'URL JDBC è costruito dall'entrypoint con `GOVPAY_DB_TYPE` (`postgresql`, `mys
 
 Con `GOVPAY_TRACCIATI_POP_DB_SKIP=FALSE` l'entrypoint attende il database, controlla se esiste la tabella `GOVPAY_TRACCIATI_DB_CHECK_TABLE` (default `batch_job_execution_context`) e, se manca, crea le tabelle dei metadati Spring Batch con lo script `/opt/sql/spring-batch/schema-<database>.sql`. Le tabelle di GovPay (`tracciati`, `operazioni`, `versamenti`, ...) non vengono create: sono degli script di installazione di GovPay. Se l'inizializzazione fallisce il container termina con un errore.
 
-## Giornale degli Eventi e stampe
+## Giornale degli Eventi e govpay-pendenze-api
 
-L'invio degli eventi al GDE non si configura con variabili del container ma con il connettore `govpay_gde_api` di GovPay (tabella `connettori`). L'URL di govpay-stampe-api, necessario per i tracciati con la stampa degli avvisi, si passa con `GOVPAY_TRACCIATI_STAMPE_BASEURL`.
+L'invio degli eventi al GDE non si configura con variabili del container ma con il connettore `govpay_gde_api` di GovPay (tabella `connettori`). L'accesso a govpay-pendenze-api, usato per caricare le pendenze e stampare gli avvisi, si configura con `GOVPAY_TRACCIATI_PENDENZEAPI_BASEURL` (API v2), `GOVPAY_TRACCIATI_PENDENZEAPI_V3BASEURL` (API v3), `GOVPAY_TRACCIATI_PENDENZEAPI_USERNAME` e `GOVPAY_TRACCIATI_PENDENZEAPI_PASSWORD`.
 
 ## Scansione delle vulnerabilità
 

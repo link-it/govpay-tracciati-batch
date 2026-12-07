@@ -29,18 +29,32 @@ import lombok.Data;
 public class EsitoCaricamento {
 
 	private StatoOperazione stato;
+	/** Codice di esito dello scarto; se assente l'esito e' quello generico dell'operazione. */
+	private String esito;
 	private String dettaglioEsito;
 	private Long idVersamento;
-	private Long idStampa;
 	private String iuv;
 	private String numeroAvviso;
 	private String codVersamentoEnte;
 	private Long idApplicazione;
+	/** Avviso di un inserimento riuscito o {@link FaultEsito} di un'operazione scartata. */
+	private Object dati;
+	/** True se l'operazione potrebbe essere stata eseguita nonostante l'esito negativo. */
+	private boolean incerto;
 
-	public static EsitoCaricamento ko(String dettaglio) {
+	public static EsitoCaricamento ko(FaultEsito fault) {
 		return EsitoCaricamento.builder()
 				.stato(StatoOperazione.ESEGUITO_KO)
-				.dettaglioEsito(dettaglio)
+				.dettaglioEsito(fault.dettaglio())
+				.dati(fault)
 				.build();
+	}
+
+	/** Scarto con un codice di esito: il dettaglio e' preceduto dal codice. */
+	public static EsitoCaricamento ko(String codice, FaultEsito fault) {
+		EsitoCaricamento esito = ko(fault);
+		esito.setEsito(codice);
+		esito.setDettaglioEsito(codice + ": " + fault.dettaglio());
+		return esito;
 	}
 }

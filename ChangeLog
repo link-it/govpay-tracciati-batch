@@ -1,8 +1,3 @@
-2026-12-01  Giuliano Pintori <pintori@link.it>
-
-	* [Dipendenze] govpay-common 2.0.4 (rilascio stabile al posto di
-	2.0.4-SNAPSHOT).
-
 2026-11-27  Giuliano Pintori <pintori@link.it>
 
 	* [Database] Isolamento delle transazioni READ_COMMITTED, come il core
@@ -18,6 +13,23 @@
 	README: isolamento nella tabella del database e nota sui nomi delle
 	variabili spring.datasource.hikari.connection-*. Nuovo test
 	GovpayTracciatiBatchApplicationTests.isolamentoReadCommitted.
+
+2026-11-16  Giuliano Pintori <pintori@link.it>
+
+	* [Release] Ramo 3.11.x: versione 1.0.0-SNAPSHOT
+	govpay-tracciati-batch appartiene solo alla linea 3.11: il ramo 3.10.x e'
+	stato cancellato e la 1.0.0 non esce piu' dalla linea 3.10. La prima
+	release del progetto arriva da questo ramo, quindi la 1.1.0-SNAPSHOT del
+	2026-11-09 torna 1.0.0-SNAPSHOT.
+
+2026-11-09  Giuliano Pintori <pintori@link.it>
+
+	* [Release] Ramo 3.11.x: versione 1.1.0-SNAPSHOT
+	Gli sviluppi di GovPay 3.10 e 3.11 non sono compatibili e proseguono su
+	rami separati: 3.10.x resta a 1.0.0-SNAPSHOT, 3.11.x passa a
+	1.1.0-SNAPSHOT con il parent govpay-bom 2.1.0-SNAPSHOT e le librerie GovPay
+	della linea 3.11, cosi' le SNAPSHOT e le immagini -dev delle due linee
+	non si sovrascrivono.
 
 2026-11-03  Giuliano Pintori <pintori@link.it>
 

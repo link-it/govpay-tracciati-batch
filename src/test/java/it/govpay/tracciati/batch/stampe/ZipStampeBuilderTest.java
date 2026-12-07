@@ -38,26 +38,19 @@ class ZipStampeBuilderTest {
 	private static final byte[] PDF = {1, 2, 3};
 
 	@Test
-	void deduplicaDocumentiENumeriAvviso() throws Exception {
+	void unPdfPerOgniAvvisoRiuscito() throws Exception {
 		ByteArrayOutputStream destinazione = new ByteArrayOutputStream();
 		ZipStampeBuilder builder = new ZipStampeBuilder(destinazione);
-		// due rate dello stesso documento -> una sola copia
-		builder.aggiungi(RisultatoStampa.ok(PDF, "D01", "A1", "DOC1"));
-		builder.aggiungi(RisultatoStampa.ok(PDF, "D01", "A2", "DOC1"));
-		// avviso senza documento
-		builder.aggiungi(RisultatoStampa.ok(PDF, "D01", "AV9", null));
-		// duplicato del numero avviso -> saltato
-		builder.aggiungi(RisultatoStampa.ok(PDF, "D01", "AV9", null));
+		builder.aggiungi(RisultatoStampa.ok(PDF, "D01_DOC_DOC1"));
+		builder.aggiungi(RisultatoStampa.ok(PDF, "D01_AV9"));
 		// esito KO -> saltato
 		builder.aggiungi(RisultatoStampa.ko("errore"));
 
 		builder.chiudi();
-		List<String> nomi = entryNames(destinazione.toByteArray());
 
 		assertEquals(2, builder.getNumeroPdf());
-		assertEquals(2, nomi.size());
-		assertTrue(nomi.contains("D01_DOC_DOC1.pdf"));
-		assertTrue(nomi.contains("D01_AV9.pdf"));
+		assertEquals(List.of("D01_DOC_DOC1.pdf", "D01_AV9.pdf"),
+				entryNames(destinazione.toByteArray()));
 	}
 
 	@Test

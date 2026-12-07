@@ -87,9 +87,6 @@ public class Operazione {
 	@Column(name = "id_applicazione")
 	private Long idApplicazione;
 
-	@Column(name = "id_stampa")
-	private Long idStampa;
-
 	@Column(name = "id_versamento")
 	private Long idVersamento;
 }
