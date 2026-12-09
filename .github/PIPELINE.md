@@ -83,7 +83,6 @@ Configura i seguenti secrets/variables nel repository GitHub (Settings → Secre
 |------|------|-------------|--------------|
 | `NVD_API_KEY` | secret | API Key per il National Vulnerability Database | Consigliato |
 | `SONAR_TOKEN` | secret | Token di autenticazione SonarCloud | Sì |
-| `GH_TOKEN` | secret | GitHub Personal Access Token per la creazione della release | Sì (per i tag) |
 | `OSS_INDEX_USER` | variable | Utente OSS Index (opzionale) | No |
 | `OSS_INDEX_PASSWORD` | secret | Password OSS Index (opzionale) | No |
 | `DOCKERHUB_USERNAME` | variable | Utente Docker Hub | Sì (per i tag) |
@@ -102,12 +101,7 @@ Configura i seguenti secrets/variables nel repository GitHub (Settings → Secre
 3. Genera un nuovo token
 4. Aggiungi come secret nel repository GitHub
 
-**GH_TOKEN:**
-1. Vai su GitHub Settings → Developer settings → Personal access tokens → Tokens (classic)
-2. Genera un nuovo token con i permessi:
-   - `repo` (full control)
-   - `write:packages`
-3. Aggiungi come secret nel repository GitHub
+**Token GitHub per le release:** non serve un secret. La creazione della release e l'upload degli asset usano il token automatico del workflow (`github.token`), che ha `contents: write`.
 
 ## SonarCloud Setup
 
@@ -237,7 +231,7 @@ python3 .github/workflows/scripts/analyze_licenses.py \
 - Verificare che il report JaCoCo sia generato: `target/site/jacoco/jacoco.xml`
 
 ### Release non viene creata
-- Verificare che `GH_TOKEN` abbia i permessi corretti
+- Verificare che il workflow abbia `permissions: contents: write` (la release usa `github.token`)
 - Il workflow release si attiva solo con i tag: `git push origin <tag>`
 - Verificare i log del job release in GitHub Actions
 
